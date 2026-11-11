@@ -1,0 +1,163 @@
+openapi: 3.1.0
+info:
+  title: AI-buddy API
+  version: 0.1.0
+  description: |
+    Контракт истории сообщений прототипа 1. POST и retry будут добавлены
+    следующими шагами. Пользователя определяет сервер; для прототипа
+    допустим фиксированный тестовый профиль.
+paths:
+  /api/messages:
+    get:
+      operationId: getMessages
+      summary: Получить историю текущего пользователя
+      description: |
+        Возвращает страницу сообщений от старых к новым. Без before возвращает
+        последние сообщения. Курсор учитывает время и ID сообщения.
+        Размер страницы не определяет срок хранения истории.
+      parameters:
+        - name: limit
+          in: query
+          description: Размер страницы сообщений.
+          schema:
+            type: integer
+            minimum: 1
+            default: 20
+        - name: before
+          in: query
+          description: |
+            Непрозрачный курсор next_before из предыдущего ответа.
+            Клиент передаёт его без изменений; это не ID сообщения.
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: История сообщений текущего пользователя.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessagePage'
+              examples:
+                empty:
+                  value:
+                    messages: []
+                    next_before: null
+                    has_more: false
+        '400':
+          description: INVALID_REQUEST — некорректный limit или курсор.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: UNAUTHORIZED — пользователь не определён.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: RATE_LIMITED — временный лимит запросов пользователя.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: DATABASE_UNAVAILABLE — БД временно недоступна.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: INTERNAL_ERROR — непредвиденный сбой.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+components:
+  schemas:
+    MessagePage:
+      type: object
+      required: [messages, next_before, has_more]
+      properties:
+        messages:
+          type: array
+          description: Сообщения от старых к новым.
+          items:
+            $ref: '#/components/schemas/Message'
+        next_before:
+          type: [string, 'null']
+          description: Курсор предыдущей страницы; null, если старых сообщений нет.
+        has_more:
+          type: boolean
+          description: Есть ли более старые сообщения.
+    Message:
+      type: object
+      required: [id, role, content, status, sources, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        role:
+          type: string
+          enum: [user, assistant]
+        content:
+          type: string
+        status:
+          type: string
+        sources:
+          type: array
+          description: Пустой массив, если источников нет.
+          items:
+            $ref: '#/components/schemas/Source'
+        created_at:
+          type: string
+          format: date-time
+          description: Время создания в UTC.
+      oneOf:
+        - properties:
+            role:
+              const: user
+            status:
+              enum: [processing, completed, failed]
+        - properties:
+            role:
+              const: assistant
+            status:
+              enum: [answered, needs_clarification, insufficient_context]
+    Source:
+      type: object
+      additionalProperties: false
+      required: [title, section, url]
+      description: Публичные поля источника; внутренние поля агента в API не выдаются.
+      properties:
+        title:
+          type: string
+        section:
+          type: string
+        url:
+          type: string
+          format: uri
+    ErrorResponse:
+      type: object
+      required: [error, request_id, user_message_id]
+      properties:
+        error:
+          type: object
+          required: [code, message, retryable]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            retryable:
+              type: boolean
+              description: true только для временных ошибок.
+        request_id:
+          type: string
+          format: uuid
+          description: ID HTTP-запроса для диагностики, не client_request_id.
+        user_message_id:
+          type: [string, 'null']
+          format: uuid
+          description: Для ошибок GET истории — null.
