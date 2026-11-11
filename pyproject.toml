@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-buddy"
+version = "0.1.0"
+description = "AI-buddy backend for intern onboarding"
+requires-python = ">=3.12"
+dependencies = [
+    "Flask>=3.1,<4",
+    "Flask-SQLAlchemy>=3.1,<4",
+    "Flask-Migrate>=4,<5",
+    "SQLAlchemy>=2.0,<3",
+    "psycopg[binary]>=3.2,<4",
+    "pgvector>=0.4,<1",
+    "python-dotenv>=1.0,<2",
+    "pydantic>=2.10,<3",
+]
+
+[project.optional-dependencies]
+dev = [
+    "ruff>=0.14",
+    "pytest>=8.4",
+    "pytest-cov>=7",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["app", "app.*", "agent", "agent.*", "contracts", "contracts.*"]
+namespaces = true
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,375 @@
+openapi: 3.1.0
+info:
+  title: AI-buddy API
+  version: 0.1.0
+  description: |
+    Контракт истории, отправки и повторной обработки сообщений прототипа 1. Пользователя определяет сервер; для прототипа
+    допустим фиксированный тестовый профиль.
+paths:
+  /api/messages:
+    get:
+      operationId: getMessages
+      summary: Получить историю текущего пользователя
+      description: |
+        Возвращает страницу сообщений от старых к новым. Без before возвращает
+        последние сообщения. Курсор учитывает время и ID сообщения.
+        Размер страницы не определяет срок хранения истории. Перед чтением
+        просроченные попытки текущего пользователя переводятся в failed.
+      parameters:
+        - name: limit
+          in: query
+          description: Размер страницы сообщений.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: before
+          in: query
+          description: |
+            Непрозрачный курсор next_before из предыдущего ответа.
+            Клиент передаёт его без изменений; это не ID сообщения.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 512
+      responses:
+        '200':
+          description: История сообщений текущего пользователя.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessagePage'
+              examples:
+                empty:
+                  value:
+                    messages: []
+                    next_before: null
+                    has_more: false
+        '400':
+          description: INVALID_REQUEST — некорректный limit или курсор.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: UNAUTHORIZED — пользователь не определён.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: RATE_LIMITED — временный лимит запросов пользователя.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: DATABASE_UNAVAILABLE — БД временно недоступна.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: INTERNAL_ERROR — непредвиденный сбой.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      operationId: createMessage
+      summary: Сохранить вопрос и получить ответ
+      description: |
+        Синхронная обработка без streaming. Сейчас используется явная заглушка
+        бэкенда без вызова агента, LLM и поиска. Ответ заглушки имеет статус
+        insufficient_context и пустой список источников. Бэкенд принимает
+        AgentAnswer со статусом и снимками источников. Некорректный ответ
+        отклоняется с 502 INVALID_AGENT_RESPONSE; вопрос получает failed.
+        Просроченные попытки восстанавливаются перед обработкой запроса.
+        Срок задаёт PROCESSING_TIMEOUT_SECONDS (по умолчанию 120 секунд).
+        Ожидание ответа ограничено этим сроком: 504 AGENT_TIMEOUT, retryable=true.
+        Вопрос и попытка получают failed. Поздний ответ не сохраняется.
+        При заполнении четырёх мест обработчика: 503 MODEL_UNAVAILABLE, retryable=true.
+        Максимальный размер тела запроса — 65536 байт.
+        user_id задаёт сервер, в теле запроса его передавать нельзя.
+        Текст сохраняется без обрезания пробелов. Сетевой повтор должен содержать
+        тот же текст и client_request_id. Новый вопрос получает новый UUID.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateMessageRequest'
+            example:
+              text: Как устроено code review?
+              client_request_id: 550e8400-e29b-41d4-a716-446655440000
+      responses:
+        '201':
+          description: Вопрос и ответ сохранены.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessagePair'
+        '200':
+          description: Сохранённый результат повторного запроса, без новой обработки.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessagePair'
+        '400':
+          description: INVALID_REQUEST — невалидный JSON, UUID, пустой текст или дополнительные поля.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: REQUEST_IN_PROGRESS либо IDEMPOTENCY_CONFLICT — запрос уже обрабатывается или UUID повторён с другим текстом.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: MESSAGE_TOO_LARGE — более 10000 символов текста или 65536 байт тела запроса.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '415':
+          description: UNSUPPORTED_MEDIA_TYPE — ожидается application/json.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: DATABASE_UNAVAILABLE, MODEL_UNAVAILABLE либо PROCESSING_INTERRUPTED; retryable=true.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: INVALID_AGENT_RESPONSE — ответ не соответствует контракту; retryable=true, вопрос доступен для retry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: AGENT_TIMEOUT — истекло время ожидания; retryable=true, вопрос доступен для retry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: INTERNAL_ERROR — непредвиденный сбой обработки.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/messages/{message_id}/retry:
+    post:
+      operationId: retryMessage
+      summary: Повторить обработку своего вопроса после технического сбоя
+      description: |
+        Не создаёт новый вопрос. Разрешено только для своего сообщения user
+        со статусом failed и сохранённой неудачной попыткой.
+        Новая попытка получает новый client_request_id; сетевой повтор использует
+        тот же UUID и возвращает её сохранённый результат без новой обработки.
+        UUID нельзя переносить между вопросами или между отправкой и retry.
+        Пока идёт обработка, повтор или новый вопрос получает REQUEST_IN_PROGRESS.
+        Успешный ответ, включая insufficient_context, повторять нельзя.
+        Ожидание ограничено PROCESSING_TIMEOUT_SECONDS: 504 AGENT_TIMEOUT.
+        При заполнении обработчика: 503 MODEL_UNAVAILABLE. Обе ошибки retryable=true.
+        Максимальный размер тела запроса — 65536 байт. Используется заглушка бэкенда.
+      parameters:
+        - name: message_id
+          in: path
+          required: true
+          description: UUID исходного вопроса пользователя.
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RetryMessageRequest'
+            example:
+              client_request_id: 6ba7b810-9dad-41d1-80b4-00c04fd430c8
+      responses:
+        '200':
+          description: Сохранён результат новой попытки либо возвращён результат сетевого повтора.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessagePair'
+        '400':
+          description: INVALID_REQUEST — невалидный JSON или UUID, отсутствуют обязательные либо переданы дополнительные поля.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: MESSAGE_NOT_FOUND — сообщения нет или оно принадлежит другому пользователю.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: RETRY_NOT_ALLOWED, REQUEST_IN_PROGRESS или IDEMPOTENCY_CONFLICT.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: MESSAGE_TOO_LARGE — тело запроса превышает 65536 байт.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '415':
+          description: UNSUPPORTED_MEDIA_TYPE — ожидается application/json.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: DATABASE_UNAVAILABLE, MODEL_UNAVAILABLE либо PROCESSING_INTERRUPTED; retryable=true.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: INVALID_AGENT_RESPONSE — ответ не соответствует контракту; retryable=true, вопрос доступен для retry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: AGENT_TIMEOUT — истекло время ожидания; retryable=true, вопрос доступен для retry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: INTERNAL_ERROR — текущая или ранее сохранённая ошибка обработки.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+components:
+  schemas:
+    RetryMessageRequest:
+      type: object
+      additionalProperties: false
+      required: [client_request_id]
+      properties:
+        client_request_id:
+          type: string
+          format: uuid
+    CreateMessageRequest:
+      type: object
+      additionalProperties: false
+      required: [text, client_request_id]
+      properties:
+        text:
+          type: string
+          minLength: 1
+          maxLength: 10000
+          pattern: '\S'
+          description: Непустой UTF-8 текст без нулевых символов, пробелы сохраняются.
+        client_request_id:
+          type: string
+          format: uuid
+    MessagePair:
+      type: object
+      required: [user_message, assistant_message]
+      properties:
+        user_message:
+          $ref: '#/components/schemas/Message'
+        assistant_message:
+          $ref: '#/components/schemas/Message'
+    MessagePage:
+      type: object
+      required: [messages, next_before, has_more]
+      properties:
+        messages:
+          type: array
+          description: Сообщения от старых к новым.
+          items:
+            $ref: '#/components/schemas/Message'
+        next_before:
+          type: [string, 'null']
+          description: Курсор предыдущей страницы; null, если старых сообщений нет.
+        has_more:
+          type: boolean
+          description: Есть ли более старые сообщения.
+    Message:
+      type: object
+      required: [id, role, content, status, sources, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        role:
+          type: string
+          enum: [user, assistant]
+        content:
+          type: string
+        status:
+          type: string
+        sources:
+          type: array
+          description: Пустой массив, если источников нет.
+          items:
+            $ref: '#/components/schemas/Source'
+        created_at:
+          type: string
+          format: date-time
+          description: Время создания в UTC.
+      oneOf:
+        - properties:
+            role:
+              const: user
+            status:
+              enum: [processing, completed, failed]
+        - properties:
+            role:
+              const: assistant
+            status:
+              enum: [answered, needs_clarification, insufficient_context]
+    Source:
+      type: object
+      additionalProperties: false
+      required: [title, section, url]
+      description: Публичные поля источника; внутренние поля агента в API не выдаются.
+      properties:
+        title:
+          type: string
+        section:
+          type: string
+        url:
+          type: string
+          format: uri
+    ErrorResponse:
+      type: object
+      required: [error, request_id, user_message_id]
+      properties:
+        error:
+          type: object
+          required: [code, message, retryable]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            retryable:
+              type: boolean
+              description: true только для временных ошибок.
+        request_id:
+          type: string
+          format: uuid
+          description: ID HTTP-запроса для диагностики, не client_request_id.
+        user_message_id:
+          type: [string, 'null']
+          format: uuid
+          description: Для ошибок GET истории — null.

@@ -1,0 +1,64 @@
+from typing import Any
+from uuid import UUID
+
+from flask import Blueprint, g, request
+from pydantic import ValidationError
+
+from app.errors import ApiError
+from app.schemas.messages import CreateMessageRequest, RetryMessageRequest
+from app.services.messages import get_message_page
+from app.services.submissions import create_message, retry_message
+
+api = Blueprint("api", __name__, url_prefix="/api")
+
+
+@api.get("/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@api.get("/messages")
+def get_messages() -> dict[str, Any]:
+    if len(request.args.getlist("limit")) > 1 or len(request.args.getlist("before")) > 1:
+        raise ApiError("INVALID_REQUEST", "Параметры limit и before нельзя передавать повторно.")
+
+    raw_limit = request.args.get("limit", "20")
+    if not raw_limit.isascii() or not raw_limit.isdecimal() or len(raw_limit) > 3:
+        raise ApiError("INVALID_REQUEST", "Параметр limit должен быть целым числом от 1 до 100.")
+
+    return get_message_page(g.user_id, int(raw_limit), request.args.get("before"))
+
+
+@api.post("/messages")
+def post_message() -> tuple[dict[str, Any], int]:
+    if request.mimetype != "application/json":
+        raise ApiError("UNSUPPORTED_MEDIA_TYPE", "Ожидается Content-Type: application/json.", 415)
+    try:
+        payload = CreateMessageRequest.model_validate(request.get_json())
+    except ValidationError as error:
+        if any(item["type"] == "string_too_long" for item in error.errors()):
+            raise ApiError(
+                "MESSAGE_TOO_LARGE", "Текст не должен превышать 10000 символов.", 413
+            ) from error
+        raise ApiError(
+            "INVALID_REQUEST",
+            "Ожидаются непустой text и UUID client_request_id без дополнительных полей.",
+        ) from error
+    return create_message(g.user_id, payload.text, payload.client_request_id)
+
+
+@api.post("/messages/<message_id>/retry")
+def retry_message_request(message_id: str) -> tuple[dict[str, Any], int]:
+    if request.mimetype != "application/json":
+        raise ApiError("UNSUPPORTED_MEDIA_TYPE", "Ожидается Content-Type: application/json.", 415)
+    try:
+        question_id = UUID(message_id)
+    except ValueError as error:
+        raise ApiError("INVALID_REQUEST", "message_id должен быть UUID.") from error
+    try:
+        payload = RetryMessageRequest.model_validate(request.get_json())
+    except ValidationError as error:
+        raise ApiError(
+            "INVALID_REQUEST", "Ожидается UUID client_request_id без дополнительных полей."
+        ) from error
+    return retry_message(g.user_id, question_id, payload.client_request_id)
