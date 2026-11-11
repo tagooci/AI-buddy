@@ -1,4 +1,4 @@
-import type { ChatError, HistoryPage, Message, MessagePair, PendingRequest } from './types.ts';
+import type { AdaptationChecklist, AdaptationTask, ChatError, HistoryPage, Message, MessagePair, PendingRequest } from './types.ts';
 
 function object(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -50,17 +50,17 @@ export function localError(code: string, text: string): ChatError {
   return { error: { code, message: text, retryable: true }, request_id: null, user_message_id: null };
 }
 
-async function request<T>(url: string, validate: (value: unknown) => value is T, body?: object): Promise<T> {
+async function request<T>(url: string, validate: (value: unknown) => value is T, body?: object, method?: 'PATCH' | 'POST'): Promise<T> {
   let response: Response;
   let value: unknown;
   try {
     response = await fetch(url, {
-      method: body ? 'POST' : 'GET',
+      method: method ?? (body ? 'POST' : 'GET'),
       headers: body ? { 'Content-Type': 'application/json' } : undefined,
       body: body ? JSON.stringify(body) : undefined,
       credentials: 'same-origin',
       cache: 'no-store',
-      signal: AbortSignal.timeout(body ? 150_000 : 15_000),
+      signal: AbortSignal.timeout(body && !method ? 150_000 : 15_000),
     });
   } catch (error) {
     const timeout = error instanceof DOMException && error.name === 'TimeoutError';
@@ -89,3 +89,35 @@ export const chatApi = {
 };
 
 export type ChatApi = typeof chatApi;
+
+function adaptationTask(value: unknown): value is AdaptationTask {
+  return object(value) && ['id', 'title', 'description', 'stage_label'].every(key => typeof value[key] === 'string')
+    && Number.isInteger(value.stage) && Number(value.stage) >= 0 && Number(value.stage) <= 4
+    && typeof value.completed === 'boolean'
+    && (value.completed_at === null || (typeof value.completed_at === 'string'
+      && Number.isFinite(Date.parse(value.completed_at))));
+}
+
+function adaptation(value: unknown): value is AdaptationChecklist {
+  if (!object(value) || !object(value.progress)) return false;
+  const { completed, total, percent } = value.progress;
+  return typeof value.started_on === 'string' && Number.isFinite(Date.parse(value.started_on))
+    && ['intern', 'mentor'].includes(String(value.audience))
+    && Number.isInteger(value.current_stage) && Number(value.current_stage) >= 0 && Number(value.current_stage) <= 4
+    && typeof value.current_stage_label === 'string'
+    && Number.isInteger(total) && Number(total) > 0
+    && Number.isInteger(completed) && Number(completed) >= 0 && Number(completed) <= Number(total)
+    && Number.isInteger(percent) && Number(percent) >= 0 && Number(percent) <= 100
+    && Array.isArray(value.items) && value.items.every(adaptationTask)
+    && Array.isArray(value.history) && value.history.every(item => adaptationTask(item) && item.completed);
+}
+
+export const adaptationApi = {
+  get: () => request('/api/adaptation', adaptation),
+  update: (id: string, completed: boolean) => request(
+    `/api/adaptation/tasks/${encodeURIComponent(id)}`, adaptation, { completed }, 'PATCH',
+  ),
+  archive: (taskIds: string[]) => request('/api/adaptation/archive', adaptation, { task_ids: taskIds }, 'POST'),
+};
+
+export type AdaptationApi = typeof adaptationApi;

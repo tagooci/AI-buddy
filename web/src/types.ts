@@ -48,3 +48,23 @@ export interface ChatView {
   pendingText?: string;
   sentText?: string;
 }
+
+export interface AdaptationTask {
+  id: string;
+  title: string;
+  description: string;
+  stage: number;
+  stage_label: string;
+  completed: boolean;
+  completed_at: string | null;
+}
+
+export interface AdaptationChecklist {
+  started_on: string;
+  audience: 'intern' | 'mentor';
+  current_stage: number;
+  current_stage_label: string;
+  progress: { completed: number; total: number; percent: number };
+  items: AdaptationTask[];
+  history: AdaptationTask[];
+}
