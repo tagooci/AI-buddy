@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from uuid import UUID, uuid4
 
 from pgvector.sqlalchemy import VECTOR
 from sqlalchemy import (
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -145,3 +146,47 @@ class MessageRequest(db.Model):
 
     user_message: Mapped[Message] = relationship(foreign_keys=[user_message_id])
     assistant_message: Mapped[Message | None] = relationship(foreign_keys=[assistant_message_id])
+
+
+class AdaptationTask(db.Model):
+    __tablename__ = "adaptation_tasks"
+    __table_args__ = (
+        CheckConstraint("audience IN ('intern', 'mentor')", name="ck_adaptation_tasks_audience"),
+        CheckConstraint("stage BETWEEN 0 AND 4", name="ck_adaptation_tasks_stage"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    title: Mapped[str] = mapped_column(Text)
+    description: Mapped[str] = mapped_column(Text)
+    audience: Mapped[str] = mapped_column(String(16))
+    stage: Mapped[int] = mapped_column()
+    position: Mapped[int] = mapped_column()
+
+
+class AdaptationProfile(db.Model):
+    __tablename__ = "adaptation_profiles"
+    __table_args__ = (
+        CheckConstraint("audience IN ('intern', 'mentor')", name="ck_adaptation_profiles_audience"),
+        CheckConstraint("unlocked_stage BETWEEN 0 AND 4", name="ck_adaptation_profiles_stage"),
+    )
+
+    user_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    audience: Mapped[str] = mapped_column(String(16))
+    started_on: Mapped[date] = mapped_column(Date)
+    unlocked_stage: Mapped[int] = mapped_column(default=0, server_default="0")
+    first_week_reopened: Mapped[bool] = mapped_column(default=False, server_default="false")
+
+
+class AdaptationCompletion(db.Model):
+    __tablename__ = "adaptation_completions"
+
+    user_id: Mapped[UUID] = mapped_column(
+        ForeignKey("adaptation_profiles.user_id", ondelete="CASCADE"), primary_key=True
+    )
+    task_id: Mapped[str] = mapped_column(
+        ForeignKey("adaptation_tasks.id", ondelete="CASCADE"), primary_key=True
+    )
+    completed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, server_default=func.now()
+    )
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

@@ -5,11 +5,42 @@ from flask import Blueprint, g, request
 from pydantic import ValidationError
 
 from app.errors import ApiError
+from app.schemas.adaptation import ArchiveAdaptationTasksRequest, UpdateAdaptationTaskRequest
 from app.schemas.messages import CreateMessageRequest, RetryMessageRequest
+from app.services.adaptation import archive_checklist_tasks, get_checklist, update_checklist
 from app.services.messages import get_message_page
 from app.services.submissions import create_message, retry_message
 
 api = Blueprint("api", __name__, url_prefix="/api")
+
+
+@api.get("/adaptation")
+def get_adaptation() -> dict[str, Any]:
+    return get_checklist(g.user_id)
+
+
+@api.post("/adaptation/archive")
+def archive_adaptation_tasks() -> dict[str, Any]:
+    if request.mimetype != "application/json":
+        raise ApiError("UNSUPPORTED_MEDIA_TYPE", "Ожидается Content-Type: application/json.", 415)
+    try:
+        payload = ArchiveAdaptationTasksRequest.model_validate(request.get_json())
+    except ValidationError as error:
+        raise ApiError("INVALID_REQUEST", "Ожидается непустой список строк task_ids.") from error
+    return archive_checklist_tasks(g.user_id, payload.task_ids)
+
+
+@api.patch("/adaptation/tasks/<task_id>")
+def patch_adaptation_task(task_id: str) -> dict[str, Any]:
+    if request.mimetype != "application/json":
+        raise ApiError("UNSUPPORTED_MEDIA_TYPE", "Ожидается Content-Type: application/json.", 415)
+    try:
+        payload = UpdateAdaptationTaskRequest.model_validate(request.get_json())
+    except ValidationError as error:
+        raise ApiError(
+            "INVALID_REQUEST", "Ожидается только поле completed со значением true или false."
+        ) from error
+    return update_checklist(g.user_id, task_id, payload.completed)
 
 
 @api.get("/health")
