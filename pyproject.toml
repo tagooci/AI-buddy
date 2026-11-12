@@ -19,6 +19,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+server = ["gunicorn>=23,<24"]
 dev = [
     "ruff>=0.14",
     "pytest>=8.4",

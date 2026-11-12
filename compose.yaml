@@ -1,6 +1,24 @@
 name: ai-buddy
 
 services:
+  app:
+    build: .
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_DB: ${POSTGRES_DB:-ai_buddy}
+      POSTGRES_USER: ${POSTGRES_USER:-ai_buddy}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ai_buddy}
+      TEST_USER_ID: ${TEST_USER_ID:-}
+      PROCESSING_TIMEOUT_SECONDS: ${PROCESSING_TIMEOUT_SECONDS:-}
+      AGENT_HISTORY_LIMIT: ${AGENT_HISTORY_LIMIT:-}
+      TEST_USER_ROLE: ${TEST_USER_ROLE:-}
+      ADAPTATION_START_DATE: ${ADAPTATION_START_DATE:-}
+    ports:
+      - "127.0.0.1:${APP_PORT:-8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
   db:
     image: pgvector/pgvector:0.8.7-pg17
     environment:
@@ -13,7 +31,7 @@ services:
       - postgres_data:/var/lib/postgresql/data
       - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/01-vector.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 5s
       timeout: 5s
       retries: 10

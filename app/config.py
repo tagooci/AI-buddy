@@ -1,10 +1,22 @@
 import os
 from datetime import date
 
+from sqlalchemy.engine import URL
 
-def get_config() -> dict[str, str | int | date | None]:
+
+def get_config() -> dict[str, str | int | date | URL | None]:
     database_url = os.getenv("DATABASE_URL")
-    if not database_url:
+    postgres_host = os.getenv("POSTGRES_HOST")
+    if not database_url and postgres_host:
+        database_url = URL.create(
+            "postgresql+psycopg",
+            username=os.environ["POSTGRES_USER"],
+            password=os.environ["POSTGRES_PASSWORD"],
+            host=postgres_host,
+            port=5432,
+            database=os.environ["POSTGRES_DB"],
+        )
+    if database_url is None or database_url == "":
         raise RuntimeError("Set DATABASE_URL in the environment or .env before starting the app.")
 
     try:
