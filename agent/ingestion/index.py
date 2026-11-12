@@ -1,20 +1,40 @@
-"""Explicit CLI/function for indexing. Importing the agent never loads a corpus."""
+"""Insert only previously unseen local files; never update or delete existing documents."""
 
 from __future__ import annotations
 
 import argparse
 import logging
-import os
+from collections import defaultdict
 
-import psycopg
+from sqlalchemy import func, insert, literal_column, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 
-from agent.clients.embeddings import EmbeddingClient, vector_literal
+from agent.clients.embeddings import EmbeddingClient
 from agent.config import AgentConfig, connection_factory
-from agent.ingestion.load import load_github, load_local
+from agent.ingestion.load import DEFAULT_DATA_DIR, load_local
 from agent.ingestion.parse import document_id, parse
 from agent.schemas import AgentError, ConnectionFactory, Deadline, SourceDocument
+from app.models import Chunk, Document
 
 logger = logging.getLogger(__name__)
+
+
+def _database_error(error: DBAPIError) -> AgentError:
+    original = error.orig
+    sqlstate = getattr(original, "sqlstate", None)
+    logger.error(
+        "Index access failed: sqlstate=%s error_type=%s", sqlstate, type(original).__name__
+    )
+    if sqlstate == "57014":
+        return AgentError("AGENT_TIMEOUT", "Истекло время индексации в БД.", retryable=True)
+    if isinstance(error, (OperationalError, InterfaceError)):
+        return AgentError("DATABASE_UNAVAILABLE", "БД недоступна.", retryable=True)
+    return AgentError(
+        "SEARCH_UNAVAILABLE",
+        "Ошибка индексации. Транзакция отменена. "
+        f"PostgreSQL: {type(original).__name__}, SQLSTATE {sqlstate or 'unknown'}.",
+    )
 
 
 def index_documents(
@@ -24,149 +44,145 @@ def index_documents(
     connect: ConnectionFactory | None = None,
     embeddings: EmbeddingClient | None = None,
 ) -> dict[str, int]:
-    """Rebuild the configured Playbook corpus atomically, preserving all message history.
+    """Existing paths are skipped BEFORE parsing and embeddings.
 
-    Full re-embedding is deliberate: the current schema has no embedding-model metadata.
-    Never skip documents solely because their Git commit is unchanged.
+    Embeddings happen outside the write transaction. ON CONFLICT DO NOTHING also
+    prevents a concurrent insertion from replacing an existing document.
     """
-    if not documents or len({d.path for d in documents}) != len(documents):
-        raise ValueError("Provide a nonempty corpus with unique document paths.")
-    if len({d.version for d in documents}) != 1:
-        raise ValueError("All documents must belong to the same revision.")
-    if any(not d.url.startswith(config.source_url_prefix) for d in documents):
-        raise ValueError("Document URL is outside the configured Playbook repository.")
+    result = {"documents": 0, "skipped_documents": 0, "chunks": 0, "searchable_chunks": 0}
+    if not documents:
+        return result
+    if len({d.path for d in documents}) != len(documents):
+        raise AgentError("INVALID_REQUEST", "Пути загружаемых файлов должны быть уникальными.")
     connect = connect or connection_factory(config)
-    embeddings = embeddings or EmbeddingClient(config)
     deadline = Deadline.after(config.ingestion_timeout)
-    by_id = {document_id(d): d for d in documents}
-    chunks = [chunk for document in documents for chunk in parse(document, config.chunk_max_chars)]
-    searchable = [c for c in chunks if c.searchable]
-    if not searchable:
-        raise ValueError("No searchable content; refusing to replace the current index.")
+    try:
+        # Close this read transaction before parsing/embedding calls.
+        with connect() as conn:
+            conn.execute(
+                select(
+                    func.set_config(
+                        "statement_timeout",
+                        str(max(1, int(deadline.remaining(10) * 1000))),
+                        True,
+                    )
+                )
+            )
+            existing = set(
+                conn.execute(
+                    select(Document.path).where(Document.path.in_([d.path for d in documents]))
+                ).scalars()
+            )
+    except DBAPIError as error:
+        raise _database_error(error) from error
+    pending = [document for document in documents if document.path not in existing]
+    result["skipped_documents"] = len(existing)
+    if not pending:
+        return result
+    by_id = {document_id(document): document for document in pending}
+    chunks = [chunk for document in pending for chunk in parse(document, config.chunk_max_chars)]
+    if len({chunk.id for chunk in chunks}) != len(chunks):
+        raise AgentError("SEARCH_UNAVAILABLE", "Парсер сформировал повторяющиеся ID фрагментов.")
+    groups = defaultdict(list)
+    seen = set()
+    for chunk in chunks:
+        if chunk.parent_section_id is not None and chunk.parent_section_id not in seen:
+            raise AgentError("SEARCH_UNAVAILABLE", "Некорректная связь родительских фрагментов.")
+        seen.add(chunk.id)
+        groups[chunk.document_id].append(chunk)
+    if any(not any(chunk.searchable for chunk in groups[uid]) for uid in by_id):
+        raise AgentError("INVALID_REQUEST", "В одном из новых файлов нет текста для поиска.")
+    searchable = [chunk for chunk in chunks if chunk.searchable]
     texts = [f"{by_id[c.document_id].title}\n{c.section}\n{c.content}" for c in searchable]
+    embeddings = embeddings or EmbeddingClient(config)
     vectors = embeddings.embed(texts, deadline)
     if len(vectors) != len(searchable):
         raise AgentError("SEARCH_UNAVAILABLE", "Неполный набор embeddings.")
-    vector_by_id = {c.id: vector_literal(v) for c, v in zip(searchable, vectors, strict=True)}
+    vector_by_id = {chunk.id: vector for chunk, vector in zip(searchable, vectors, strict=True)}
     try:
         with connect() as conn:
-            with conn.cursor() as cur:
-                timeout = str(max(1, int(deadline.remaining(30) * 1000)))
-                cur.execute("SELECT set_config('statement_timeout', %s, true)", (timeout,))
-                # Serialize competing rebuilds. Readers see old or new data, never half an index.
-                cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (config.playbook_repo,))
-                cur.execute(
-                    "SELECT id FROM documents WHERE starts_with(url, %s)",
-                    (config.source_url_prefix,),
+            conn.execute(
+                select(
+                    func.set_config(
+                        "statement_timeout",
+                        str(max(1, int(deadline.remaining(30) * 1000))),
+                        True,
+                    )
                 )
-                old_ids = [row["id"] if isinstance(row, dict) else row[0] for row in cur.fetchall()]
-                if old_ids:
-                    cur.execute("DELETE FROM chunks WHERE document_id = ANY(%s)", (old_ids,))
-                stored_ids = {}
-                for document in documents:
-                    cur.execute(
-                        """
-                        INSERT INTO documents (id, path, title, url, content, version)
-                        VALUES (%s, %s, %s, %s, %s, %s)
-                        ON CONFLICT (path) DO UPDATE SET
-                            title = EXCLUDED.title, url = EXCLUDED.url,
-                            content = EXCLUDED.content, version = EXCLUDED.version
-                        WHERE starts_with(documents.url, %s)
-                        RETURNING id
-                        """,
-                        (
-                            document_id(document),
-                            document.path,
-                            document.title,
-                            document.url,
-                            document.content,
-                            document.version,
-                            config.source_url_prefix,
-                        ),
-                    )
-                    stored = cur.fetchone()
-                    if stored is None:
-                        raise ValueError("Document path belongs to another corpus.")
-                    stored_ids[document_id(document)] = (
-                        stored["id"] if isinstance(stored, dict) else stored[0]
-                    )
-                # Parents appear before children, satisfying the self-referencing FK.
-                for chunk in chunks:
-                    deadline.remaining()
-                    source = by_id[chunk.document_id]
-                    cur.execute(
-                        """
-                        INSERT INTO chunks
-                            (id, document_id, section, parent_section_id, content, embedding,
-                             search_vector)
-                        VALUES (%s, %s, %s, %s, %s, %s::vector,
-                            CASE WHEN %s THEN
-                                setweight(to_tsvector(%s::regconfig, %s), 'A') ||
-                                setweight(to_tsvector(%s::regconfig, %s), 'B')
-                            ELSE NULL END)
-                        """,
-                        (
-                            chunk.id,
-                            stored_ids[chunk.document_id],
-                            chunk.section,
-                            chunk.parent_section_id,
-                            chunk.content,
-                            vector_by_id.get(chunk.id),
-                            chunk.searchable,
-                            config.text_search_config,
-                            source.title + " " + chunk.section,
-                            config.text_search_config,
-                            chunk.content,
-                        ),
-                    )
-                # Remove files deleted from the selected Git revision, within this corpus only.
-                cur.execute(
-                    "DELETE FROM documents WHERE starts_with(url, %s) AND NOT (id = ANY(%s))",
-                    (config.source_url_prefix, list(stored_ids.values())),
-                )
+            )
+            for uid, document in by_id.items():
                 deadline.remaining()
-    except (psycopg.OperationalError, psycopg.InterfaceError) as error:
-        raise AgentError(
-            "DATABASE_UNAVAILABLE", "Не удалось записать индекс в БД.", retryable=True
-        ) from error
-    except psycopg.Error as error:
-        raise AgentError(
-            "SEARCH_UNAVAILABLE", "Ошибка записи индекса. Транзакция отменена."
-        ) from error
-    result = {
-        "documents": len(documents),
-        "chunks": len(chunks),
-        "searchable_chunks": len(searchable),
-    }
-    logger.info("Playbook indexed: %s", result)
+                statement = (
+                    pg_insert(Document)
+                    .values(
+                        id=uid,
+                        path=document.path,
+                        title=document.title,
+                        url=document.url,
+                        content=document.content,
+                        version=document.version,
+                    )
+                    .on_conflict_do_nothing(index_elements=[Document.path])
+                    .returning(Document.id)
+                )
+                if conn.execute(statement).scalar_one_or_none() is None:
+                    result["skipped_documents"] += 1
+                    continue
+                for chunk in groups[uid]:
+                    deadline.remaining()
+                    search_vector = None
+                    if chunk.searchable:
+                        title_vector = func.setweight(
+                            func.to_tsvector(
+                                config.text_search_config,
+                                document.title + " " + chunk.section,
+                            ),
+                            literal_column("'A'"),
+                        )
+                        body_vector = func.setweight(
+                            func.to_tsvector(
+                                config.text_search_config,
+                                chunk.content,
+                            ),
+                            literal_column("'B'"),
+                        )
+                        search_vector = title_vector.op("||")(body_vector)
+                    conn.execute(
+                        insert(Chunk).values(
+                            id=chunk.id,
+                            document_id=uid,
+                            section=chunk.section,
+                            parent_section_id=chunk.parent_section_id,
+                            content=chunk.content,
+                            embedding=vector_by_id.get(chunk.id),
+                            search_vector=search_vector,
+                        )
+                    )
+                    result["chunks"] += 1
+                    result["searchable_chunks"] += int(chunk.searchable)
+                result["documents"] += 1
+            deadline.remaining()
+    except DBAPIError as error:
+        raise _database_error(error) from error
+    logger.info("Data indexed: %s", result)
     return result
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Index a fixed Playbook Git revision")
-    parser.add_argument("--local", help="Path to a local Playbook Git checkout")
-    parser.add_argument(
-        "--revision", help="Git revision; defaults to HEAD locally, master remotely"
-    )
+    parser = argparse.ArgumentParser(description="Index only new files from a local data folder")
+    parser.add_argument("--data", default=str(DEFAULT_DATA_DIR), help="Folder with .md/.txt files")
+    parser.add_argument("--source-base-url", help="Actual web URL serving the same file paths")
     args = parser.parse_args()
-    # Loading .env is explicit CLI behaviour, not a module-import side effect.
     from dotenv import load_dotenv
 
     load_dotenv()
-    config = AgentConfig.from_env()
-    deadline = Deadline.after(config.ingestion_timeout)
     try:
-        if args.local:
-            documents = load_local(
-                args.local, config.playbook_repo, args.revision or "HEAD", deadline=deadline
-            )
-        else:
-            documents = load_github(
-                config.playbook_repo,
-                args.revision or "master",
-                deadline=deadline,
-                token=os.getenv("GITHUB_TOKEN", ""),
-            )
+        config = AgentConfig.from_env()
+        documents = load_local(
+            args.data,
+            source_base_url=args.source_base_url,
+            deadline=Deadline.after(config.ingestion_timeout),
+        )
         result = index_documents(documents, config)
     except AgentError as error:
         parser.exit(1, f"{error.code}: {error.message}\n")

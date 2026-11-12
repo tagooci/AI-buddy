@@ -20,6 +20,9 @@ dependencies = [
 
 [project.optional-dependencies]
 server = ["gunicorn>=23,<24"]
+rerank = [
+    "sentence-transformers>=5.1,<6",
+]
 dev = [
     "ruff>=0.14",
     "pytest>=8.4",

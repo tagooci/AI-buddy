@@ -7,7 +7,7 @@ from sqlalchemy.engine import URL
 def get_config() -> dict[str, str | int | date | URL | None]:
     database_url = os.getenv("DATABASE_URL")
     postgres_host = os.getenv("POSTGRES_HOST")
-    if not database_url and postgres_host:
+    if postgres_host:
         database_url = URL.create(
             "postgresql+psycopg",
             username=os.environ["POSTGRES_USER"],

@@ -23,6 +23,12 @@ def create_app() -> Flask:
     init_answer_executor(app)
     app.register_blueprint(api)
     app.cli.add_command(seed_team_command)
+
+    @app.get("/knowledge/<path:filename>")
+    def knowledge_file(filename: str):
+        data = Path(__file__).resolve().parent.parent / "data" / "playbook"
+        return send_from_directory(data, filename, mimetype="text/plain")
+
     if web_dist := os.getenv("WEB_DIST"):
         dist = Path(web_dist).resolve()
 

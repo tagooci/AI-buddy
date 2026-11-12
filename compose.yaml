@@ -3,16 +3,21 @@ name: ai-buddy
 services:
   app:
     build: .
+    env_file:
+      - .env
     environment:
       POSTGRES_HOST: db
+      INDEX_SOURCE_BASE_URL: http://127.0.0.1:${APP_PORT:-8000}/knowledge
       POSTGRES_DB: ${POSTGRES_DB:-ai_buddy}
       POSTGRES_USER: ${POSTGRES_USER:-ai_buddy}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ai_buddy}
       TEST_USER_ID: ${TEST_USER_ID:-}
       PROCESSING_TIMEOUT_SECONDS: ${PROCESSING_TIMEOUT_SECONDS:-}
-      AGENT_HISTORY_LIMIT: ${AGENT_HISTORY_LIMIT:-}
+      AGENT_HISTORY_LIMIT: ${AGENT_HISTORY_LIMIT:-20}
       TEST_USER_ROLE: ${TEST_USER_ROLE:-}
       ADAPTATION_START_DATE: ${ADAPTATION_START_DATE:-}
+    volumes:
+      - model_cache:/root/.cache/huggingface
     ports:
       - "127.0.0.1:${APP_PORT:-8000}:8000"
     depends_on:
@@ -38,4 +43,5 @@ services:
       start_period: 10s
 
 volumes:
+  model_cache:
   postgres_data:

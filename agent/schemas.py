@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from math import isfinite
 from time import monotonic
-from typing import Any, Literal
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.engine import Connection
 
-from contracts.agent import AgentAnswer, AgentSource, HistoryMessage
+from contracts.agent import AgentAnswer, AgentError, AgentSource, HistoryMessage
 
 __all__ = [
     "AgentAnswer",
@@ -27,17 +29,7 @@ __all__ = [
     "ConnectionFactory",
 ]
 
-ConnectionFactory = Callable[[], Any]
-
-
-class AgentError(RuntimeError):
-    """Transport-independent error; Flask must map code to its HTTP contract."""
-
-    def __init__(self, code: str, message: str, *, retryable: bool = False) -> None:
-        super().__init__(message)
-        self.code = code
-        self.message = message
-        self.retryable = retryable
+ConnectionFactory = Callable[[], AbstractContextManager[Connection]]
 
 
 @dataclass(frozen=True)
@@ -103,15 +95,6 @@ class GenerationResult(StrictModel):
     content: str = Field(min_length=1, max_length=20000)
     status: Literal["answered", "needs_clarification", "insufficient_context"]
     source_ids: list[str] = Field(default_factory=list, max_length=20)
-
-
-class RerankItem(StrictModel):
-    id: str
-    score: float = Field(ge=0, le=1, allow_inf_nan=False)
-
-
-class RerankResult(StrictModel):
-    items: list[RerankItem]
 
 
 def validate_vector(values: object, dimensions: int) -> list[float]:

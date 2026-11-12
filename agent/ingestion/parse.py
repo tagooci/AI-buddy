@@ -21,8 +21,8 @@ class _Section:
 
 
 def document_id(document: SourceDocument):
-    # Stable across updates; chunk IDs also include the source revision and content.
-    return uuid5(NAMESPACE_URL, document.url.split("/blob/", 1)[0] + ":" + document.path)
+    # Identity depends only on the relative data/ path, not machine, URL or contents.
+    return uuid5(NAMESPACE_URL, "ai-buddy:data:" + document.path)
 
 
 def _blocks(text: str) -> list[str]:
@@ -107,7 +107,10 @@ def parse(document: SourceDocument, max_chars: int = 2400) -> list[ParsedChunk]:
         stack.append(len(sections) - 1)
     doc_id = document_id(document)
     parent_ids = [
-        uuid5(doc_id, f"{document.version}:section:{s.start}:{s.heading_path}") for s in sections
+        # Root and the first heading can share offset 0 and the same title.
+        # Their heading levels distinguish the two different context nodes.
+        uuid5(doc_id, f"{document.version}:section:{s.level}:{s.start}:{s.heading_path}")
+        for s in sections
     ]
     chunks: list[ParsedChunk] = []
     for i, section in enumerate(sections):

@@ -19,13 +19,15 @@ def validate_answer(raw: object) -> AgentAnswer:
         if not answer.content.strip():
             raise ValueError("Answer content must not be blank.")
         if answer.status == "answered" and not answer.sources:
-            raise ValueError("An answered Playbook question must include sources.")
+            raise ValueError("An answered question must include sources.")
 
         texts = [answer.content]
         for source in answer.sources:
             url = urlsplit(source.url)
-            if url.scheme not in {"http", "https"} or not url.hostname:
-                raise ValueError("Source URLs must be absolute HTTP or HTTPS URLs.")
+            web_source = url.scheme in {"http", "https"} and bool(url.hostname)
+            local_source = url.scheme == "file" and not url.netloc and url.path.startswith("/")
+            if not (web_source or local_source):
+                raise ValueError("Source URLs must be HTTP(S) URLs or absolute local file URIs.")
             texts.extend(source.model_dump().values())
         for value in texts:
             if "\x00" in value:

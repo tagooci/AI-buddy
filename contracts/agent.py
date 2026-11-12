@@ -5,6 +5,16 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 
+class AgentError(RuntimeError):
+    """Agent failure independent of Flask and HTTP; app maps code to its API response."""
+
+    def __init__(self, code: str, message: str, *, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.retryable = retryable
+
+
 class HistoryMessage(BaseModel):
     """A previous message, without duplicating the current question."""
 
@@ -15,7 +25,7 @@ class HistoryMessage(BaseModel):
 
 
 class AgentSource(BaseModel):
-    """Internal source snapshot; the HTTP API exposes only title, section and url."""
+    """Source snapshot; url is an HTTP(S) URL or a local file URI."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 

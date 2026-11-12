@@ -15,7 +15,7 @@ docker compose up -d --build
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -e '.[dev]'
+python -m pip install -e '.[dev,rerank]'
 npm --prefix web ci
 ```
 

@@ -2,11 +2,12 @@
 
 from dataclasses import replace
 
-from psycopg.rows import dict_row
+from sqlalchemy import func, select
 
 from agent.config import AgentConfig
 from agent.schemas import AgentSource, ConnectionFactory, Deadline, SearchCandidate
 from agent.search.lexical import FIELDS, candidate, search_connection
+from app.models import Chunk, Document
 
 
 def build_context(
@@ -19,13 +20,12 @@ def build_context(
     ids = list({c.parent_section_id for c in selected if c.parent_section_id})
     if ids:
         with search_connection(connect, deadline) as conn:
-            with conn.cursor(row_factory=dict_row) as cur:
-                cur.execute(
-                    f"SELECT {FIELDS} FROM chunks c JOIN documents d ON d.id = c.document_id "
-                    "WHERE c.id = ANY(%s) AND starts_with(d.url, %s)",
-                    (ids, config.source_url_prefix),
-                )
-                parents = {row["id"]: candidate(row) for row in cur.fetchall()}
+            statement = (
+                select(*FIELDS)
+                .join(Document, Document.id == Chunk.document_id)
+                .where(Chunk.id.in_(ids), func.starts_with(Document.url, config.source_url_prefix))
+            )
+            parents = {row["id"]: candidate(row) for row in conn.execute(statement).mappings()}
     records: list[dict[str, str]] = []
     sources: dict[str, AgentSource] = {}
     used: set[tuple] = set()
