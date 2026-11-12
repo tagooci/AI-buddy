@@ -13,7 +13,7 @@ from pydantic import (
     ValidationError,
     model_validator,
 )
-from sqlalchemy import update
+from sqlalchemy import or_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
@@ -75,7 +75,11 @@ def load_team_seed(seed: TeamSeed, user_id: UUID) -> None:
     with db.session.begin():
         team = insert(Team).values(id=seed.id, name=seed.name)
         db.session.execute(
-            team.on_conflict_do_update(index_elements=["id"], set_={"name": team.excluded.name})
+            team.on_conflict_do_update(
+                index_elements=["id"],
+                set_={"name": team.excluded.name},
+                where=Team.name.is_distinct_from(team.excluded.name),
+            )
         )
 
         members = sorted(seed.members, key=lambda member: member.id)
@@ -86,10 +90,16 @@ def load_team_seed(seed: TeamSeed, user_id: UUID) -> None:
             people.on_conflict_do_update(
                 index_elements=["id"],
                 set_={"name": people.excluded.name, "grade": people.excluded.grade},
+                where=or_(
+                    Person.name.is_distinct_from(people.excluded.name),
+                    Person.grade.is_distinct_from(people.excluded.grade),
+                ),
             )
         )
         db.session.execute(
-            update(Person).where(Person.id == DEMO_INTERN_ID).values(user_id=user_id)
+            update(Person)
+            .where(Person.id == DEMO_INTERN_ID, Person.user_id.is_distinct_from(user_id))
+            .values(user_id=user_id)
         )
 
         memberships = insert(TeamMembership).values(
@@ -110,6 +120,12 @@ def load_team_seed(seed: TeamSeed, user_id: UUID) -> None:
                     "role": memberships.excluded.role,
                     "responsibilities": memberships.excluded.responsibilities,
                 },
+                where=or_(
+                    TeamMembership.role.is_distinct_from(memberships.excluded.role),
+                    TeamMembership.responsibilities.is_distinct_from(
+                        memberships.excluded.responsibilities
+                    ),
+                ),
             )
         )
 
@@ -121,8 +137,32 @@ def load_team_seed(seed: TeamSeed, user_id: UUID) -> None:
                 assignments.on_conflict_do_update(
                     index_elements=["team_id", "intern_id", "kind"],
                     set_={"assignee_id": assignments.excluded.assignee_id},
+                    where=OnboardingAssignment.assignee_id.is_distinct_from(
+                        assignments.excluded.assignee_id
+                    ),
                 )
             )
+
+
+def sync_team() -> TeamSeed:
+    """Validate and synchronize the packaged demo team."""
+    try:
+        source = files("contracts").joinpath("seed", "team.json").read_text(encoding="utf-8")
+        seed = TeamSeed.model_validate_json(source)
+    except (OSError, UnicodeError, ValidationError) as error:
+        raise RuntimeError(f"Could not read contracts/seed/team.json: {error}") from error
+
+    try:
+        load_team_seed(seed, UUID(current_app.config["TEST_USER_ID"]))
+    except IntegrityError as error:
+        raise RuntimeError(
+            "The demo team conflicts with existing records. No changes were saved."
+        ) from error
+    except SQLAlchemyError as error:
+        raise RuntimeError(
+            "Could not save the demo team. Check the database connection and apply migrations."
+        ) from error
+    return seed
 
 
 @click.command("seed-team")
@@ -130,19 +170,7 @@ def load_team_seed(seed: TeamSeed, user_id: UUID) -> None:
 def seed_team_command() -> None:
     """Load the demo team and link Alexander to TEST_USER_ID."""
     try:
-        source = files("contracts").joinpath("seed", "team.json").read_text(encoding="utf-8")
-        seed = TeamSeed.model_validate_json(source)
-    except (OSError, UnicodeError, ValidationError) as error:
-        raise click.ClickException(f"Could not read contracts/seed/team.json: {error}") from error
-
-    try:
-        load_team_seed(seed, UUID(current_app.config["TEST_USER_ID"]))
-    except IntegrityError as error:
-        raise click.ClickException(
-            "The demo team conflicts with existing records. No changes were saved."
-        ) from error
-    except SQLAlchemyError as error:
-        raise click.ClickException(
-            "Could not save the demo team. Check the database connection and apply migrations."
-        ) from error
+        seed = sync_team()
+    except RuntimeError as error:
+        raise click.ClickException(str(error)) from error
     click.echo(f"Loaded {seed.name}: {len(seed.members)} members.")

@@ -15,8 +15,15 @@ npm --prefix web ci
 source .venv/bin/activate
 docker compose up -d --wait db
 flask --app app.app db upgrade
-flask --app app.app run --debug
+flask --app app.wsgi run --debug
 ```
+
+При запуске через `app.wsgi` приложение сверяет задачи стажёра с
+`contracts/seed/inter_checklist.json`, а демо-команду с `contracts/seed/team.json`.
+Оно добавляет недостающие записи, обновляет изменённые поля по ID и связывает
+Александра с `TEST_USER_ID`. Записи, отсутствующие в JSON, и отметки о выполнении
+сохраняются.
+Будущий контейнер приложения должен запускать `app.wsgi:create_app()` после миграций.
 
 ## Терминал 2 — фронтенд
 
