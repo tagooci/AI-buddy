@@ -9,6 +9,7 @@ from flask import current_app, g
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, InterfaceError, OperationalError, SQLAlchemyError
 
+from agent import answer as get_agent_answer
 from app.errors import ApiError
 from app.extensions import db
 from app.models import Message, MessageRequest, MessageSource
@@ -18,12 +19,22 @@ from app.recovery import (
     recover_expired_requests,
     timeout_error,
 )
-from app.services.answer_stub import get_stub_answer
 from app.services.answers import InvalidAnswerError, validate_answer
 from app.services.context import get_answer_context
 from app.services.execution import AnswerBusyError, AnswerTimeoutError
 from app.services.messages import serialize_message
-from contracts.agent import AgentAnswer
+from contracts.agent import AgentAnswer, AgentError
+
+AGENT_ERROR_STATUSES = {
+    "INVALID_REQUEST": 400,
+    "AGENT_CONFIGURATION_ERROR": 500,
+    "DATABASE_UNAVAILABLE": 503,
+    "SEARCH_NOT_READY": 503,
+    "SEARCH_UNAVAILABLE": 503,
+    "MODEL_UNAVAILABLE": 503,
+    "AGENT_TIMEOUT": 504,
+    "INVALID_AGENT_RESPONSE": 502,
+}
 
 
 @dataclass(frozen=True)
@@ -48,12 +59,15 @@ def _replay(attempt: MessageRequest, payload_hash: str) -> dict[str, Any]:
         raise ApiError(
             code,
             "Предыдущая попытка завершилась ошибкой. Используйте повтор обработки сообщения.",
-            {
-                "DATABASE_UNAVAILABLE": 503,
-                "MODEL_UNAVAILABLE": 503,
-                "INVALID_AGENT_RESPONSE": 502,
-            }.get(code, 500),
-            code in {"DATABASE_UNAVAILABLE", "MODEL_UNAVAILABLE", "INVALID_AGENT_RESPONSE"},
+            AGENT_ERROR_STATUSES.get(code, 500),
+            code
+            in {
+                "DATABASE_UNAVAILABLE",
+                "SEARCH_NOT_READY",
+                "SEARCH_UNAVAILABLE",
+                "MODEL_UNAVAILABLE",
+                "INVALID_AGENT_RESPONSE",
+            },
             attempt.user_message_id,
         )
     if attempt.assistant_message is None:
@@ -251,18 +265,37 @@ def _reserve_with_conflict_retry(
 
 
 def _process(result: PendingMessage, status_code: int) -> tuple[dict[str, Any], int]:
-    # The question and attempt are committed before calling the stub.
+    # The question and attempt are committed before calling the agent.
     # No database transaction is held while obtaining the answer.
     try:
         question, history = get_answer_context(result.message_id)
         raw_answer = current_app.extensions["answer_executor"].run(
-            partial(get_stub_answer, question, history),
+            partial(get_agent_answer, question, history),
             timeout=current_app.config["PROCESSING_TIMEOUT_SECONDS"],
         )
         answer = validate_answer(raw_answer)
         return _finish(result, answer), status_code
     except ApiError:
         raise
+    except AgentError as error:
+        saved_code = _mark_failed(result, error.code)
+        if saved_code == "PROCESSING_INTERRUPTED":
+            raise interrupted_error(result.message_id) from error
+        if saved_code == "AGENT_TIMEOUT":
+            raise timeout_error(result.message_id) from error
+        current_app.logger.warning("Agent failed code=%s; request_id=%s", error.code, g.request_id)
+        message = (
+            "Агент не настроен. Проверьте конфигурацию сервера."
+            if error.code == "AGENT_CONFIGURATION_ERROR"
+            else error.message
+        )
+        raise ApiError(
+            error.code,
+            message,
+            AGENT_ERROR_STATUSES.get(error.code, 500),
+            error.retryable,
+            result.message_id,
+        ) from error
     except InvalidAnswerError as error:
         _mark_failed(result, "INVALID_AGENT_RESPONSE")
         current_app.logger.warning("Invalid answer format; request_id=%s", g.request_id)

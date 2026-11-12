@@ -1,4 +1,4 @@
-"""Plain Python RAG pipeline; no Flask dependency and no LangGraph runtime."""
+"""Plain Python RAG pipeline; no Flask application context or LangGraph runtime."""
 
 from __future__ import annotations
 
@@ -74,12 +74,12 @@ class Agent:
             rankings.append(semantic_search(vector, self.connect, self.config, deadline))
         candidates = fuse(rankings, k=self.config.rrf_k, limit=self.config.rerank_limit)
         retrieval_finished = monotonic()
-        selected = rerank(prepared.query, candidates, self.llm, self.config, deadline)
+        selected = rerank(prepared.query, candidates, self.config, deadline)
         rerank_finished = monotonic()
         records, source_map = build_context(selected, self.connect, self.config, deadline)
         if not records:
             return AgentAnswer(
-                content="В доступных материалах Playbook не найдено достаточно "
+                content="В доступных материалах не найдено достаточно "
                 "информации для ответа. Уточните вопрос или обратитесь к наставнику.",
                 status="insufficient_context",
                 sources=[],
@@ -100,7 +100,7 @@ class Agent:
                 ),
             },
         ]
-        message = self.llm.chat(messages, deadline)
+        message = self.llm.chat(messages, deadline, response_schema=GenerationResult)
         raw = parse_json_content(message.get("content"))
         answer = self._validate(raw, source_map)
         deadline.remaining()
@@ -135,7 +135,9 @@ class Agent:
             sources = [source_map[source_id] for source_id in ids]
             for source in sources:
                 url = urlsplit(source.url)
-                if url.scheme not in {"http", "https"} or not url.hostname:
+                web_source = url.scheme in {"http", "https"} and bool(url.hostname)
+                local_source = url.scheme == "file" and not url.netloc and url.path.startswith("/")
+                if not (web_source or local_source):
                     raise ValueError("Invalid source URL")
                 if any(
                     not value.strip() or "\x00" in value for value in source.model_dump().values()

@@ -45,8 +45,3 @@ class EmbeddingClient:
                     "Embedding-сервис вернул неверные векторы.",
                 ) from error
         return vectors
-
-
-def vector_literal(vector: list[float]) -> str:
-    """Pass the result as a SQL parameter cast to vector, never interpolate into SQL."""
-    return "[" + ",".join(str(value) for value in vector) + "]"

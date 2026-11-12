@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import socket
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -12,6 +13,8 @@ from pydantic import BaseModel, ValidationError
 
 from agent.config import AgentConfig
 from agent.schemas import AgentError, Deadline
+
+logger = logging.getLogger(__name__)
 
 
 def post_json(
@@ -87,6 +90,7 @@ class LLMClient:
         deadline: Deadline,
         *,
         model: str | None = None,
+        response_schema: type[BaseModel] | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": model or self.config.llm_model,
@@ -94,6 +98,17 @@ class LLMClient:
             "temperature": 0,
             "max_tokens": self.config.llm_max_tokens,
         }
+        if self.config.llm_reasoning_effort:
+            payload["reasoning_effort"] = self.config.llm_reasoning_effort
+        if response_schema is not None and self.config.structured_outputs:
+            payload["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": response_schema.__name__,
+                    "strict": True,
+                    "schema": response_schema.model_json_schema(),
+                },
+            }
         raw = post_json(
             self.config.llm_base_url + "/chat/completions",
             payload,
@@ -103,15 +118,38 @@ class LLMClient:
         )
         try:
             choice = raw["choices"][0]
-            if choice.get("finish_reason") in {"length", "content_filter"}:
-                raise ValueError("Incomplete response")
             message = choice["message"]
             if not isinstance(message, dict) or message.get("role") != "assistant":
                 raise ValueError("Missing assistant message")
+            finish_reason = choice.get("finish_reason")
+            if finish_reason == "length":
+                logger.warning(
+                    "Chat response truncated model=%s max_tokens=%d content_chars=%d "
+                    "reasoning_chars=%d",
+                    payload["model"],
+                    self.config.llm_max_tokens,
+                    len(message.get("content") or ""),
+                    len(message.get("reasoning_content") or ""),
+                )
+                raise AgentError(
+                    "INVALID_AGENT_RESPONSE",
+                    "Ответ модели оборван по лимиту токенов. Увеличьте лимит ответа "
+                    "или отключите thinking у модели.",
+                )
+            if finish_reason == "content_filter" or message.get("refusal"):
+                raise AgentError("INVALID_AGENT_RESPONSE", "Модель отказалась формировать ответ.")
             if message.get("tool_calls"):
-                raise ValueError("Expected a text answer")
+                raise AgentError(
+                    "INVALID_AGENT_RESPONSE", "Модель вернула вызов вместо текстового ответа."
+                )
             if not isinstance(message.get("content"), str) or not message["content"].strip():
-                raise ValueError("Empty content")
+                logger.warning(
+                    "Chat response empty model=%s finish_reason=%s", payload["model"], finish_reason
+                )
+                raise AgentError(
+                    "INVALID_AGENT_RESPONSE",
+                    "Модель не вернула текст ответа. Проверьте thinking и лимит генерации.",
+                )
             return {"role": "assistant", "content": message["content"]}
         except (KeyError, IndexError, TypeError, ValueError) as error:
             raise AgentError("INVALID_AGENT_RESPONSE", "Некорректный ответ chat-модели.") from error
@@ -137,6 +175,7 @@ class LLMClient:
             ],
             deadline,
             model=model,
+            response_schema=schema,
         )
         try:
             return schema.model_validate(parse_json_content(message.get("content")))

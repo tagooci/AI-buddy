@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import os
-import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 from math import isfinite
 from urllib.parse import urlsplit
 
@@ -21,7 +21,12 @@ class AgentConfig:
     embedding_dimensions: int
     llm_api_key: str = field(default="", repr=False)
     embedding_api_key: str = field(default="", repr=False)
-    rerank_model: str = ""
+    structured_outputs: bool = True
+    llm_reasoning_effort: str = ""
+    rerank_model: str = "BAAI/bge-reranker-v2-m3"
+    rerank_device: str = ""
+    rerank_batch_size: int = 8
+    rerank_max_length: int = 512
     rerank_enabled: bool = True
     query_rewrite_enabled: bool = True
     request_timeout: float = 30.0
@@ -31,7 +36,7 @@ class AgentConfig:
     history_max_chars: int = 16000
     query_max_chars: int = 8000
     candidates_per_search: int = 20
-    rerank_limit: int = 30
+    rerank_limit: int = 20
     context_chunks: int = 6
     context_max_chars: int = 18000
     parent_max_chars: int = 4500
@@ -44,7 +49,8 @@ class AgentConfig:
     llm_max_tokens: int = 1800
     # Must match indexing and query-time FTS configuration.
     text_search_config: str = "russian"
-    playbook_repo: str = "avito-tech/playbook"
+    # Empty means all indexed documents; optionally restrict retrieval to a URL prefix.
+    source_url_prefix: str = ""
 
     def __post_init__(self) -> None:
         for name in ("llm_base_url", "embedding_base_url"):
@@ -65,6 +71,8 @@ class AgentConfig:
             "query_max_chars",
             "candidates_per_search",
             "rerank_limit",
+            "rerank_batch_size",
+            "rerank_max_length",
             "context_chunks",
             "context_max_chars",
             "parent_max_chars",
@@ -78,14 +86,12 @@ class AgentConfig:
                 raise ValueError(f"{name} must be positive.")
         if not 0 <= self.min_rerank_score <= 1:
             raise ValueError("min_rerank_score must be between 0 and 1.")
+        if self.rerank_enabled and not self.rerank_model.strip():
+            raise ValueError("rerank_model must not be empty when reranking is enabled.")
+        if self.llm_reasoning_effort not in {"", "none", "minimal", "low", "medium", "high", "max"}:
+            raise ValueError("Unsupported llm_reasoning_effort.")
         if self.text_search_config not in {"russian", "english", "simple"}:
             raise ValueError("Unsupported text search configuration.")
-        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", self.playbook_repo):
-            raise ValueError("playbook_repo must have owner/repository format.")
-
-    @property
-    def source_url_prefix(self) -> str:
-        return f"https://github.com/{self.playbook_repo}/blob/"
 
     @classmethod
     def from_env(cls) -> AgentConfig:
@@ -108,13 +114,18 @@ class AgentConfig:
                 llm_base_url=base,
                 llm_model=required("AGENT_LLM_MODEL"),
                 llm_api_key=os.getenv("AGENT_LLM_API_KEY", ""),
+                structured_outputs=boolean("AGENT_STRUCTURED_OUTPUTS", True),
+                llm_reasoning_effort=os.getenv("AGENT_LLM_REASONING_EFFORT", ""),
                 embedding_base_url=os.getenv("AGENT_EMBEDDING_BASE_URL", base).rstrip("/"),
                 embedding_model=required("AGENT_EMBEDDING_MODEL"),
                 embedding_dimensions=int(required("AGENT_EMBEDDING_DIMENSIONS")),
                 embedding_api_key=os.getenv(
                     "AGENT_EMBEDDING_API_KEY", os.getenv("AGENT_LLM_API_KEY", "")
                 ),
-                rerank_model=os.getenv("AGENT_RERANK_MODEL", ""),
+                rerank_model=os.getenv("AGENT_RERANK_MODEL") or "BAAI/bge-reranker-v2-m3",
+                rerank_device=os.getenv("AGENT_RERANK_DEVICE", ""),
+                rerank_batch_size=int(os.getenv("AGENT_RERANK_BATCH_SIZE", "8")),
+                rerank_max_length=int(os.getenv("AGENT_RERANK_MAX_LENGTH", "512")),
                 rerank_enabled=boolean("AGENT_RERANK_ENABLED", True),
                 query_rewrite_enabled=boolean("AGENT_QUERY_REWRITE_ENABLED", True),
                 request_timeout=float(os.getenv("AGENT_REQUEST_TIMEOUT", "30")),
@@ -124,7 +135,7 @@ class AgentConfig:
                 history_max_chars=int(os.getenv("AGENT_HISTORY_MAX_CHARS", "16000")),
                 query_max_chars=int(os.getenv("AGENT_QUERY_MAX_CHARS", "8000")),
                 candidates_per_search=int(os.getenv("AGENT_SEARCH_LIMIT", "20")),
-                rerank_limit=int(os.getenv("AGENT_RERANK_LIMIT", "30")),
+                rerank_limit=int(os.getenv("AGENT_RERANK_LIMIT", "20")),
                 context_chunks=int(os.getenv("AGENT_CONTEXT_CHUNKS", "6")),
                 context_max_chars=int(os.getenv("AGENT_CONTEXT_MAX_CHARS", "18000")),
                 parent_max_chars=int(os.getenv("AGENT_PARENT_MAX_CHARS", "4500")),
@@ -135,21 +146,22 @@ class AgentConfig:
                 max_search_queries=int(os.getenv("AGENT_MAX_SEARCH_QUERIES", "2")),
                 llm_max_tokens=int(os.getenv("AGENT_LLM_MAX_TOKENS", "1800")),
                 text_search_config=os.getenv("AGENT_TEXT_SEARCH_CONFIG", "russian"),
-                playbook_repo=os.getenv("AGENT_PLAYBOOK_REPO", "avito-tech/playbook"),
+                source_url_prefix=os.getenv("AGENT_SOURCE_URL_PREFIX", ""),
             )
         except ValueError as error:
             raise AgentError("AGENT_CONFIGURATION_ERROR", str(error)) from error
 
 
+@lru_cache(maxsize=8)
+def _database_engine(database_url: str):
+    from sqlalchemy import create_engine
+
+    url = database_url.replace("postgresql://", "postgresql+psycopg://", 1)
+    return create_engine(
+        url, pool_pre_ping=True, hide_parameters=True, connect_args={"connect_timeout": 5}
+    )
+
+
 def connection_factory(config: AgentConfig) -> ConnectionFactory:
-    """A NEW independent connection per call, safe for Flask's worker threads."""
-    import psycopg
-    from psycopg.rows import dict_row
-
-    # The application uses a SQLAlchemy URL; psycopg expects a libpq PostgreSQL URL.
-    dsn = config.database_url.replace("postgresql+psycopg://", "postgresql://", 1)
-
-    def connect():
-        return psycopg.connect(dsn, row_factory=dict_row, connect_timeout=5)
-
-    return connect
+    """Independent SQLAlchemy transactions, without Flask's scoped session."""
+    return _database_engine(config.database_url).begin

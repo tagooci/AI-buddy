@@ -1,42 +1,37 @@
-"""Cosine-distance retrieval and index readiness checks."""
+"""Cosine-distance retrieval and index readiness through SQLAlchemy/pgvector."""
 
-from __future__ import annotations
+from sqlalchemy import func, select
 
-from psycopg.rows import dict_row
-
-from agent.clients.embeddings import vector_literal
 from agent.config import AgentConfig
 from agent.schemas import AgentError, ConnectionFactory, Deadline, SearchCandidate, validate_vector
 from agent.search.lexical import FIELDS, candidate, search_connection
+from app.models import Chunk, Document
 
 
-def ensure_index(
-    connect: ConnectionFactory,
-    config: AgentConfig,
-    deadline: Deadline,
-) -> None:
+def ensure_index(connect: ConnectionFactory, config: AgentConfig, deadline: Deadline) -> None:
+    statement = (
+        select(
+            func.count().label("count"),
+            func.min(func.vector_dims(Chunk.embedding)).label("min_dim"),
+            func.max(func.vector_dims(Chunk.embedding)).label("max_dim"),
+        )
+        .select_from(Chunk)
+        .join(Document, Document.id == Chunk.document_id)
+        .where(
+            Chunk.embedding.is_not(None), func.starts_with(Document.url, config.source_url_prefix)
+        )
+    )
     with search_connection(connect, deadline) as conn:
-        with conn.cursor(row_factory=dict_row) as cur:
-            cur.execute(
-                """
-                SELECT count(*) AS count,
-                    min(vector_dims(c.embedding)) AS min_dim,
-                    max(vector_dims(c.embedding)) AS max_dim
-                FROM chunks c JOIN documents d ON d.id = c.document_id
-                WHERE c.embedding IS NOT NULL AND starts_with(d.url, %s)
-                """,
-                (config.source_url_prefix,),
-            )
-            row = cur.fetchone()
-    if not row or row["count"] == 0:
-        raise AgentError("SEARCH_NOT_READY", "Playbook ещё не проиндексирован.", retryable=True)
+        row = conn.execute(statement).mappings().one()
+    if row["count"] == 0:
+        raise AgentError("SEARCH_NOT_READY", "В БД ещё нет поисковых данных.", retryable=True)
     if (
         row["min_dim"] != config.embedding_dimensions
         or row["max_dim"] != config.embedding_dimensions
     ):
         raise AgentError(
             "SEARCH_NOT_READY",
-            "Размерность индекса не совпадает с моделью. Переиндексируйте Playbook.",
+            "Размерность индекса не совпадает с моделью. Требуется отдельная миграция индекса.",
         )
 
 
@@ -46,23 +41,18 @@ def search(
     config: AgentConfig,
     deadline: Deadline,
 ) -> list[SearchCandidate]:
-    value = vector_literal(validate_vector(vector, config.embedding_dimensions))
+    value = validate_vector(vector, config.embedding_dimensions)
+    distance = Chunk.embedding.cosine_distance(value)
+    statement = (
+        select(*FIELDS, (1 - distance).label("score"))
+        .join(Document, Document.id == Chunk.document_id)
+        .where(
+            Chunk.embedding.is_not(None),
+            func.starts_with(Document.url, config.source_url_prefix),
+            func.vector_dims(Chunk.embedding) == config.embedding_dimensions,
+        )
+        .order_by(distance, Chunk.id)
+        .limit(config.candidates_per_search)
+    )
     with search_connection(connect, deadline) as conn:
-        with conn.cursor(row_factory=dict_row) as cur:
-            cur.execute(
-                f"""
-                SELECT {FIELDS}, 1 - (c.embedding <=> %s::vector) AS score
-                FROM chunks c JOIN documents d ON d.id = c.document_id
-                WHERE c.embedding IS NOT NULL AND starts_with(d.url, %s)
-                  AND vector_dims(c.embedding) = %s
-                ORDER BY c.embedding <=> %s::vector, c.id LIMIT %s
-                """,
-                (
-                    value,
-                    config.source_url_prefix,
-                    config.embedding_dimensions,
-                    value,
-                    config.candidates_per_search,
-                ),
-            )
-            return [candidate(row) for row in cur.fetchall()]
+        return [candidate(row) for row in conn.execute(statement).mappings()]
