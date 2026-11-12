@@ -7,6 +7,7 @@ from app.errors import init_errors
 from app.extensions import db, migrate
 from app.routes import api
 from app.services.execution import init_answer_executor
+from app.team_seed import seed_team_command
 
 
 def create_app() -> Flask:
@@ -18,4 +19,5 @@ def create_app() -> Flask:
     migrate.init_app(app, db)
     init_answer_executor(app)
     app.register_blueprint(api)
+    app.cli.add_command(seed_team_command)
     return app
