@@ -21,11 +21,12 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from agent.leave_store import leave_operations
+from agent.leave_store import leave_inputs, leave_operations
 from app.extensions import db
 
 # Include the standalone workflow table in Alembic metadata.
 leave_operations.to_metadata(db.metadata)
+leave_inputs.to_metadata(db.metadata)
 
 
 def utc_now() -> datetime:

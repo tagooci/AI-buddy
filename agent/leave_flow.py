@@ -2,9 +2,9 @@
 
 import hashlib
 import json
-from datetime import datetime
 
 from agent.clients.jira import JiraError
+from agent.leave_presentation import display_date
 from agent.leave_store import binding
 from agent.schemas import AgentAnswer, AgentError, AgentSource
 from agent.tools.jira_leave import JiraLeaveTools, LeaveConfig
@@ -18,8 +18,14 @@ def leave_tools(agent, deadline):
     return JiraLeaveTools(task_tools.client, LeaveConfig.from_env())
 
 
-def clarification(text):
-    return AgentAnswer(content=text, status="needs_clarification", sources=[], basis="tools")
+def clarification(text, draft_id=None):
+    return AgentAnswer(
+        content=text,
+        status="needs_clarification",
+        sources=[],
+        basis="tools",
+        leave_draft_id=draft_id,
+    )
 
 
 def source(result):
@@ -54,6 +60,29 @@ def leave_type_choices(agent, deadline):
 def _run_leave(agent, request, deadline):
     deadline.remaining()
     action = request.action
+    if action == "resume_draft":
+        if agent.user_id is None or agent.leave_store is None:
+            raise AgentError("USER_CONTEXT_REQUIRED", "Не определён пользователь.")
+        row = agent.leave_store.resume_latest(agent.user_id)
+        if row is None:
+            return clarification("Сохранённых черновиков нет. Можем создать новую заявку.")
+        if row["state"] == "collecting":
+            return _run_leave(agent, request.model_copy(update={"action": "draft"}), deadline)
+        p = row["payload"]
+        options = leave_type_choices(agent, deadline)
+        label = next(
+            (o.label for o in options if o.id == p["kind_id"]),
+            "Выберите актуальный вид в редакторе",
+        )
+        return AgentAnswer(
+            content=f"**Продолжим заполнение заявки**\n\n- Название: {p['summary']}\n- Вид: {label}\n"
+            f"- Начало: {display_date(p['starts_at'])}\n- Окончание: {display_date(p['ends_at'])}\n\n"
+            "Нажмите «Изменить заявку», чтобы поправить данные, или подтвердите отправку.",
+            status="needs_clarification",
+            sources=[],
+            basis="tools",
+            leave_draft_id=row["id"],
+        )
     if action in {"drafts", "delete_drafts"}:
         if agent.user_id is None or agent.leave_store is None:
             raise AgentError("USER_CONTEXT_REQUIRED", "Не определён пользователь для черновиков.")
@@ -120,6 +149,10 @@ def _run_leave(agent, request, deadline):
             return clarification(
                 "Настройки Jira или руководитель изменились. Подготовьте заявку заново."
             )
+        if row["state"] == "sending":
+            from agent.leave_queries import recover_row
+
+            return recover_row(agent, tools, row)
         # Validate BEFORE claiming, so correctable input/provider errors do not consume a draft.
         if row["state"] == "draft":
             tools.validate_leave_request(**row["payload"])
@@ -142,12 +175,24 @@ def _run_leave(agent, request, deadline):
             result = tools.create_leave_request(**row["payload"])
             store.finish(agent.user_id, row["id"], result.model_dump(mode="json"))
         except Exception as error:
+            if isinstance(error, JiraError) and error.status_code in {400, 401, 403, 404, 429}:
+                store.rejected(agent.user_id, row["id"])
+                return clarification(
+                    "Jira отклонила отправку: "
+                    + error.message
+                    + " Черновик сохранён. После устранения причины можно подтвердить снова.",
+                    row["id"],
+                )
             # The durable sending marker also covers process crashes and checkpoint failures.
-            raise AgentError(
-                "JIRA_CREATE_OUTCOME_UNKNOWN",
-                "Не удалось подтвердить результат отправки. Проверьте Jira; "
-                "автоматически повторять заявку не буду.",
-            ) from error
+            from agent.leave_queries import recover_row
+
+            try:
+                return recover_row(agent, tools, store.load(agent.user_id, row["id"]))
+            except Exception:
+                raise AgentError(
+                    "JIRA_CREATE_OUTCOME_UNKNOWN",
+                    "Результат отправки неизвестен. Можно попросить «Проверь отправку заявки». Повторно не отправляю.",
+                ) from error
         return AgentAnswer(
             content=f"Заявка {result.key} отправлена. Статус: {result.status}.",
             status="answered",
@@ -155,6 +200,19 @@ def _run_leave(agent, request, deadline):
             basis="tools",
         )
     if action == "draft":
+        if agent.leave_store is None or agent.operation_id is None:
+            raise AgentError("JIRA_CONFIGURATION_ERROR", "Хранилище черновиков не настроено.")
+        snapshot = agent.leave_store.collect(
+            agent.user_id,
+            agent.operation_id,
+            {k: getattr(request, k) for k in ("summary", "kind", "starts_at", "ends_at")},
+            binding(tools),
+            fresh=request.fresh,
+        )
+        values = snapshot["payload"]
+        request = request.model_copy(
+            update={k: values.get(k, "") for k in ("summary", "kind", "starts_at", "ends_at")}
+        )
         missing = [
             label
             for name, label in [
@@ -171,7 +229,7 @@ def _run_leave(agent, request, deadline):
                 text += "\n\nДоступные виды отсутствия:\n" + "\n".join(
                     "- " + o.label for o in leave_type_choices(agent, deadline)
                 )
-            return clarification(text)
+            return clarification(text, snapshot["id"])
         fields = tools.get_leave_fields()
         options = next((f.options for f in fields if f.id == tools.config.kind_field), None)
         if options is None:
@@ -187,8 +245,9 @@ def _run_leave(agent, request, deadline):
         if option is None:
             return clarification(
                 "Выберите вид отсутствия из формы Jira: "
-                + ", ".join(o.label for o in options)
-                + "."
+                + "\n"
+                + "\n".join("- " + o.label for o in options),
+                snapshot["id"],
             )
         payload = dict(
             summary=request.summary,
@@ -199,7 +258,7 @@ def _run_leave(agent, request, deadline):
         tools.validate_leave_request(**payload)
         if agent.leave_store is None or agent.operation_id is None:
             raise AgentError("JIRA_CONFIGURATION_ERROR", "Хранилище заявок не настроено.")
-        row = agent.leave_store.draft(agent.user_id, agent.operation_id, payload, binding(tools))
+        row = agent.leave_store.finalize(agent.user_id, snapshot, payload)
         if row["state"] == "deleted":
             return AgentAnswer(
                 content="Этот черновик был удалён. Начните новую заявку.",
@@ -219,10 +278,15 @@ def _run_leave(agent, request, deadline):
         ).get("displayName", "Настроенный руководитель")
         return clarification(
             f"**Заявка на отсутствие**\n\n- Название: {p['summary']}\n- Вид: {label}\n"
-            f"- Начало: {datetime.fromisoformat(p['starts_at']).strftime('%d.%m.%Y %H:%M (UTC%z)')}\n"
-            f"- Окончание: {datetime.fromisoformat(p['ends_at']).strftime('%d.%m.%Y %H:%M (UTC%z)')}\n"
-            f"- Согласующий: {manager}\n\nПроверьте данные и подтвердите отправку."
+            f"- Начало: {display_date(p['starts_at'])}\n"
+            f"- Окончание: {display_date(p['ends_at'])}\n"
+            f"- Согласующий: {manager}\n\nВремя — по часовому поясу заявки.\n\nПроверьте данные и подтвердите отправку.",
+            row["id"],
         )
+    if action in {"latest", "search", "count", "refusal", "revise_refused", "recover"}:
+        from agent.leave_queries import query_leave
+
+        return query_leave(agent, tools, request, deadline)
     if action == "count":
         result = tools.count_my_leave_requests()
         return AgentAnswer(
@@ -234,14 +298,16 @@ def _run_leave(agent, request, deadline):
         )
     result_source = None
     if action == "my_requests":
-        data = tools.get_my_leave_requests(start=request.start_at, limit=request.limit).model_dump(
-            mode="json"
-        )
+        from agent.leave_queries import query_leave
+
+        return query_leave(agent, tools, request.model_copy(update={"action": "search"}), deadline)
     elif action == "fields":
         options = leave_type_choices(agent, deadline)
         return AgentAnswer(
             content="Доступные виды отсутствия:\n\n" + "\n".join("- " + o.label for o in options),
-            status="answered", sources=[], basis="tools",
+            status="answered",
+            sources=[],
+            basis="tools",
         )
     else:
         if not request.issue_key:

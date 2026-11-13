@@ -6,9 +6,10 @@ is deliberately unknown; retries never issue a second POST for the same draft.
 
 import hashlib
 import json
+from datetime import UTC, datetime
 from uuid import uuid4
 
-from sqlalchemy import JSON, Column, MetaData, String, Table, select, update
+from sqlalchemy import JSON, Column, DateTime, MetaData, String, Table, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from agent.schemas import AgentError
@@ -24,6 +25,17 @@ leave_operations = Table(
     Column("binding", String(64), nullable=False),
     Column("state", String(16), nullable=False),
     Column("result", JSON, nullable=True),
+    Column("created_at", DateTime(timezone=True), server_default=func.now(), nullable=False),
+    Column("sending_at", DateTime(timezone=True), nullable=True),
+)
+
+
+leave_inputs = Table(
+    "jira_leave_inputs",
+    metadata,
+    Column("id", String(36), primary_key=True),
+    Column("user_id", String(36), nullable=False),
+    Column("snapshot", JSON, nullable=False),
 )
 
 
@@ -102,7 +114,7 @@ class LeaveStore:
                     leave_operations.c.user_id == str(user_id),
                     leave_operations.c.state == "draft",
                 )
-                .values(state="sending")
+                .values(state="sending", sending_at=datetime.now(UTC))
             )
             return result.rowcount == 1
 
@@ -139,7 +151,7 @@ class LeaveStore:
                 .where(
                     leave_operations.c.id == draft_id,
                     leave_operations.c.user_id == str(user_id),
-                    leave_operations.c.state.in_(["draft", "cancelled"]),
+                    leave_operations.c.state.in_(["draft", "cancelled", "collecting"]),
                 )
                 .values(state="deleted", payload={}, result=None)
             )
@@ -163,7 +175,7 @@ class LeaveStore:
                     update(leave_operations)
                     .where(
                         leave_operations.c.user_id == str(user_id),
-                        leave_operations.c.state.in_(["draft", "cancelled"]),
+                        leave_operations.c.state.in_(["draft", "cancelled", "collecting"]),
                     )
                     .values(state="deleted", payload={}, result=None)
                 )
@@ -227,3 +239,194 @@ class LeaveStore:
                 .values(payload=payload)
             )
         return {"state": "draft", "summary": payload["summary"]}
+
+    def edit(self, user_id, draft_id, payload, kind_label):
+        with self.engine.begin() as conn:
+            row = (
+                conn.execute(
+                    select(leave_operations)
+                    .where(
+                        leave_operations.c.id == draft_id,
+                        leave_operations.c.user_id == str(user_id),
+                    )
+                    .with_for_update()
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if row is None:
+                raise AgentError("LEAVE_DRAFT_NOT_FOUND", "Черновик не найден.")
+            if row["state"] != "draft":
+                raise AgentError(
+                    "LEAVE_DRAFT_LOCKED", "Редактирование доступно только до отправки."
+                )
+            conn.execute(
+                update(leave_operations)
+                .where(leave_operations.c.id == draft_id)
+                .values(payload=payload, result={"kind_label": kind_label})
+            )
+        return {"state": "draft", "summary": payload["summary"]}
+
+    def resume_latest(self, user_id):
+        from sqlalchemy import String, cast
+
+        from app.models import Message
+
+        with self.engine.begin() as conn:
+            row = (
+                conn.execute(
+                    select(leave_operations)
+                    .outerjoin(Message, cast(Message.id, String) == leave_operations.c.origin_id)
+                    .where(
+                        leave_operations.c.user_id == str(user_id),
+                        leave_operations.c.state.in_(["draft", "cancelled", "collecting"]),
+                    )
+                    .order_by(leave_operations.c.created_at.desc(), leave_operations.c.id.desc())
+                    .limit(1)
+                    .with_for_update(of=leave_operations)
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if row is None:
+                return None
+            conn.execute(
+                update(leave_operations)
+                .where(leave_operations.c.id == row["id"])
+                .values(state="collecting" if row["state"] == "collecting" else "draft")
+            )
+            return dict(row)
+
+    def collecting(self, user_id):
+        with self.engine.connect() as conn:
+            row = (
+                conn.execute(
+                    select(leave_operations)
+                    .where(
+                        leave_operations.c.user_id == str(user_id),
+                        leave_operations.c.state == "collecting",
+                    )
+                    .order_by(leave_operations.c.created_at.desc(), leave_operations.c.id.desc())
+                    .limit(1)
+                )
+                .mappings()
+                .one_or_none()
+            )
+        return dict(row) if row else None
+
+    def collect(self, user_id, operation_id, values, config_binding, fresh=False):
+        with self.engine.begin() as conn:
+            if conn.dialect.name == "postgresql":
+                import hashlib
+
+                lock = int.from_bytes(
+                    hashlib.sha256(str(user_id).encode()).digest()[:8], "big", signed=True
+                )
+                conn.execute(text("SELECT pg_advisory_xact_lock(:lock)"), {"lock": lock})
+            event = (
+                conn.execute(
+                    select(leave_inputs).where(
+                        leave_inputs.c.id == str(operation_id),
+                        leave_inputs.c.user_id == str(user_id),
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if event:
+                return event["snapshot"]
+            row = (
+                None
+                if fresh
+                else conn.execute(
+                    select(leave_operations)
+                    .where(
+                        leave_operations.c.user_id == str(user_id),
+                        leave_operations.c.state == "collecting",
+                    )
+                    .order_by(leave_operations.c.created_at.desc(), leave_operations.c.id.desc())
+                    .limit(1)
+                    .with_for_update()
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if row is None:
+                row = dict(
+                    id=uuid4().hex,
+                    user_id=str(user_id),
+                    origin_id=str(operation_id),
+                    state="collecting",
+                    payload={},
+                    binding=config_binding,
+                    result=None,
+                )
+                conn.execute(leave_operations.insert().values(**row))
+            if row["binding"] != config_binding:
+                raise AgentError(
+                    "JIRA_CONFIGURATION_ERROR", "Настройки Jira изменились. Начните новую заявку."
+                )
+            payload = dict(row["payload"])
+            payload.update({k: v for k, v in values.items() if v.strip()})
+            conn.execute(
+                update(leave_operations)
+                .where(leave_operations.c.id == row["id"])
+                .values(payload=payload)
+            )
+            snapshot = dict(id=row["id"], payload=payload)
+            conn.execute(
+                leave_inputs.insert().values(
+                    id=str(operation_id), user_id=str(user_id), snapshot=snapshot
+                )
+            )
+            return snapshot
+
+    def finalize(self, user_id, snapshot, payload):
+        with self.engine.begin() as conn:
+            row = (
+                conn.execute(
+                    select(leave_operations)
+                    .where(
+                        leave_operations.c.id == snapshot["id"],
+                        leave_operations.c.user_id == str(user_id),
+                    )
+                    .with_for_update()
+                )
+                .mappings()
+                .one()
+            )
+            if row["state"] == "collecting" and row["payload"] == snapshot["payload"]:
+                conn.execute(
+                    update(leave_operations)
+                    .where(leave_operations.c.id == row["id"])
+                    .values(payload=payload, state="draft")
+                )
+            elif row["state"] != "draft" or row["payload"] != payload:
+                raise AgentError("LEAVE_DRAFT_CHANGED", "Черновик изменился. Откройте его снова.")
+        return self.load(user_id, snapshot["id"])
+
+    def uncertain(self, user_id):
+        with self.engine.connect() as conn:
+            return [
+                dict(r)
+                for r in conn.execute(
+                    select(leave_operations)
+                    .where(
+                        leave_operations.c.user_id == str(user_id),
+                        leave_operations.c.state == "sending",
+                    )
+                    .order_by(leave_operations.c.created_at.desc())
+                ).mappings()
+            ]
+
+    def rejected(self, user_id, draft_id):
+        with self.engine.begin() as conn:
+            conn.execute(
+                update(leave_operations)
+                .where(
+                    leave_operations.c.id == draft_id,
+                    leave_operations.c.user_id == str(user_id),
+                    leave_operations.c.state == "sending",
+                )
+                .values(state="draft", sending_at=None)
+            )

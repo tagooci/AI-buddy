@@ -32,6 +32,7 @@ def prepare(
     config: AgentConfig,
     deadline: Deadline,
     leave_profile=None,
+    leave_session=None,
 ) -> PreparedQuery:
     if not isinstance(question, str) or not question.strip():
         raise AgentError("INVALID_REQUEST", "Вопрос не должен быть пустым.")
@@ -44,6 +45,14 @@ def prepare(
     except UnicodeError as error:
         raise AgentError("INVALID_REQUEST", "Некорректная кодировка вопроса.") from error
     question = question.strip()
+    if re.search(r"продолж|возобнов|верни.*черновик", question, re.I) and re.search(
+        r"черновик|заявк|отгул|отпуск",
+        " ".join([question, *(h.content for h in history[-4:])]),
+        re.I,
+    ):
+        return PreparedQuery(
+            query=question[:2000], intent="leave", leave=LeaveRequest(action="resume_draft")
+        )
     delete_all = re.fullmatch(
         r"(?:пожалуйста[, ]+)?(?:удали|удалить|очисти)\s+все\s+(?:мои\s+)?черновики"
         r"(?:\s+заявок)?(?:\s+на\s+(?:отгул|отпуск))?[.!]?",
@@ -89,11 +98,81 @@ def prepare(
         question.casefold(),
     ):
         return PreparedQuery(query=question[:2000], intent="jira")
+    active = leave_session() if leave_session else None
     # Leave forms need structured extraction even when document query rewriting is off.
     leave_context = " ".join([question, *(h.content for h in history[-4:])])
     is_leave = re.search(
-        r"отгул|отпуск|отсутстви|\bBQES-[0-9]+|Annual Leave", leave_context, re.IGNORECASE
+        r"отгул|отпуск|отсутстви|\bзаявк|\bBQES-[0-9]+|Annual Leave", leave_context, re.IGNORECASE
     )
+    is_leave = bool(is_leave or active)
+    new_leave = bool(
+        is_leave
+        and re.match(
+            r"^(?:давай(?:те)?\s+)?(?:создадим|создай|оформим|оформи|подадим|подай|"
+            r"хочу\s+(?:создать|оформить|взять))\b",
+            question,
+            re.I,
+        )
+    )
+    if new_leave and re.fullmatch(
+        r"(?:давай(?:те)?\s+)?(?:создадим|создай|оформим|оформи|подадим|подай)"
+        r"(?:\s+новую)?(?:\s+заявку)?(?:\s+на\s+(?:отгул|отпуск))?[?!. ]*",
+        question,
+        re.I,
+    ):
+        return PreparedQuery(
+            query=question[:2000], intent="leave", leave=LeaveRequest(action="draft", fresh=True)
+        )
+    if new_leave:
+        # A new request must not inherit a prior issue key, dates or title.
+        history = []
+    if is_leave and re.fullmatch(
+        r"(?:а\s+)?(?:(?:покажи|перечисли)\s+)?(?:другие|остальные|все|мои)\s+заявки"
+        r"(?:\s+на\s+(?:отгул|отпуск))?[?!. ]*",
+        question,
+        re.I,
+    ):
+        return PreparedQuery(
+            query=question[:2000], intent="leave", leave=LeaveRequest(action="my_requests")
+        )
+    if is_leave and re.search(
+        r"проверь.*отправ|восстанов.*отправ|создалась.*заяв|ошиб.*отправ", question, re.I
+    ):
+        return PreparedQuery(
+            query=question[:2000], intent="leave", leave=LeaveRequest(action="recover")
+        )
+    if is_leave and re.search(r"почему.*откл|причин.*отказ|причин.*отклон", question, re.I):
+        keys = re.findall(r"[A-Z][A-Z0-9_]*-[1-9][0-9]*", question)
+        return PreparedQuery(
+            query=question[:2000],
+            intent="leave",
+            leave=LeaveRequest(action="refusal", issue_key=keys[-1] if keys else ""),
+        )
+    if (
+        is_leave
+        and re.search(r"последн.*заяв|заяв.*последн", question, re.I)
+        and not re.search(
+            r"чернов|откл|одобр|ожида|причин|исправ|январ|феврал|март|апрел|ма[йя]|июн|июл|август|сентябр|октябр|ноябр|декабр|\d|недел|месяц|год|тип|вид",
+            question,
+            re.I,
+        )
+    ):
+        return PreparedQuery(
+            query=question[:2000], intent="leave", leave=LeaveRequest(action="latest")
+        )
+    if (
+        is_leave
+        and re.match(
+            r"^(?:давай\s+)?(?:подготовь|подготовим|исправь|исправим|переделай)", question, re.I
+        )
+        and re.search(r"отклон|после отказа|на основе", question, re.I)
+    ):
+        keys = re.findall(r"[A-Z][A-Z0-9_]*-[1-9][0-9]*", question)
+        return PreparedQuery(
+            query=question[:2000],
+            intent="leave",
+            leave=LeaveRequest(action="revise_refused", issue_key=keys[-1] if keys else ""),
+        )
     asks_count = re.search(r"сколько|количество|число", question, re.I)
     filtered_count = re.search(
         r"сегодня|вчера|недел|месяц|год|одобр|откл|ожида|соглас|закры|откры|за\s|с\s+\d"
@@ -101,14 +180,6 @@ def prepare(
         question,
         re.I,
     )
-    if is_leave and asks_count and re.search(r"заяв", question, re.I) and filtered_count:
-        return PreparedQuery(
-            query=question[:2000],
-            intent="leave",
-            needs_clarification=True,
-            clarification="Пока могу посчитать общее число заявок за всё время, "
-            "по всем видам и статусам. Показать это число?",
-        )
     if is_leave and asks_count and re.search(r"заяв", question, re.I) and not filtered_count:
         return PreparedQuery(
             query=question[:2000], intent="leave", leave=LeaveRequest(action="count")
@@ -155,6 +226,8 @@ def prepare(
         except (JiraError, ZoneInfoNotFoundError, ValueError, TypeError):
             # Without trusted timezone context ask the user; never guess an offset.
             runtime = {}
+    if active and not new_leave:
+        runtime["saved_draft"] = active["payload"]
     try:
         result = llm.structured(
             QUERY_PROMPT,
@@ -177,6 +250,14 @@ def prepare(
             "вид отсутствия, дату, время начала и окончания и часовой пояс. "
             "Заявка не отправлена.",
         )
+    result.leave.fresh = new_leave
+    if new_leave:
+        result.intent = "leave"
+        result.leave.action = "draft"
+        result.leave.issue_key = ""
+        result.leave.confirmation_id = ""
+        result.needs_clarification = False
+        result.clarification = ""
     if result.intent == "leave" and (
         result.leave.action in {"confirm", "cancel", "delete_drafts"}
         or result.leave.confirmation_id

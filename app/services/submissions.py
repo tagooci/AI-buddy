@@ -153,7 +153,13 @@ def _finish(pending: PendingMessage, result: AgentAnswer) -> dict[str, Any]:
                 content=result.content,
                 status=result.status,
                 reply_to_id=question.id,
-                leave_action={"kind": "draft_list"} if result.show_leave_drafts else None,
+                leave_action=(
+                    {"kind": "draft_preview", "draft_id": result.leave_draft_id}
+                    if result.leave_draft_id
+                    else {"kind": "draft_list"}
+                    if result.show_leave_drafts
+                    else None
+                ),
                 sources=[MessageSource(**source.model_dump()) for source in result.sources],
             )
             question.status = "completed"

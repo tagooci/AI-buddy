@@ -5,14 +5,14 @@ export interface Source {
   url: string;
 }
 
-export type LeaveState = 'draft' | 'sending' | 'succeeded' | 'cancelled' | 'deleted';
+export type LeaveState = 'draft' | 'sending' | 'succeeded' | 'cancelled' | 'deleted' | 'collecting';
 
 export interface LeaveDraft {
   id: string;
   summary: string;
   starts_at: string;
   ends_at: string;
-  state: 'draft' | 'cancelled';
+  state: 'draft' | 'cancelled' | 'collecting';
 }
 
 export interface DraftPage { drafts: LeaveDraft[]; draft_count: number }
@@ -86,3 +86,6 @@ export interface AdaptationChecklist {
   items: AdaptationTask[];
   history: AdaptationTask[];
 }
+
+export interface DraftValues { summary: string; kind_id: string; starts_at: string; ends_at: string }
+export interface DraftEditorData { values: DraftValues; options: { id: string; label: string }[] }

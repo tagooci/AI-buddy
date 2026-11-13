@@ -7,7 +7,8 @@ Creation is not idempotent: never automatically retry an uncertain POST outcome.
 import os
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from agent.clients.jira import JiraClient, JiraConfig, JiraError
 from agent.tools.jira import JiraTools, _integer, _key, _string
@@ -72,6 +73,7 @@ class LeaveRequest(JiraModel):
     url: str
     # Original JSON values preserve dates, selected options and manager identities.
     fields: dict
+    created_at: str | None = None
 
 
 class LeaveRequestCount(JiraModel):
@@ -85,6 +87,8 @@ class LeaveApproval(JiraModel):
     name: str
     decision: str
     approvers: dict[str, str]
+    created_at: str | None = None
+    decided_at: str | None = None
 
 
 class LeaveComment(JiraModel):
@@ -92,6 +96,7 @@ class LeaveComment(JiraModel):
     text: str
     public: bool
     author: str | None
+    author_account_id: str | None = None
     created_at: str
 
 
@@ -139,6 +144,7 @@ class JiraLeaveTools:
                 status=raw["currentStatus"]["status"],
                 url=self.client.config.base_url.rstrip("/") + "/browse/" + raw["issueKey"],
                 fields={f["fieldId"]: f.get("value") for f in raw["requestFieldValues"]},
+                created_at=raw.get("createdDate", {}).get("iso8601"),
             )
         )
 
@@ -205,6 +211,8 @@ class JiraLeaveTools:
                 },
             )
         except JiraError as error:
+            if error.status_code in {400, 401, 403, 404, 429}:
+                raise
             if error.retryable or error.code == "JIRA_INVALID_RESPONSE":
                 raise JiraError(
                     "JIRA_CREATE_OUTCOME_UNKNOWN",
@@ -277,24 +285,156 @@ class JiraLeaveTools:
 
         return JiraTools._parse(parse)
 
-    def count_my_leave_requests(self) -> LeaveRequestCount:
-        """Count every page; never present a partial page as the total."""
-        seen = set()
-        start = 0
+    def all_my_leave_requests(self):
+        rows, seen, start = [], set(), 0
         for _ in range(100):
             page = self.get_my_leave_requests(start=start, limit=100)
             for item in page.items:
                 if item.key in seen:
                     raise JiraError(
                         "JIRA_RESULTS_CHANGED",
-                        "Список заявок изменился во время подсчёта. Повторите запрос.",
+                        "Список изменился. Повторите запрос.",
                         retryable=True,
                     )
                 seen.add(item.key)
+                rows.append(item)
             if not page.has_more:
-                return LeaveRequestCount(total=len(seen))
+                return rows
             start = page.next_start_at
-        raise JiraError("TOOL_RESULT_TOO_LARGE", "Заявок слишком много для полного подсчёта.")
+        raise JiraError("TOOL_RESULT_TOO_LARGE", "Список слишком велик для полного поиска.")
+
+    def count_my_leave_requests(self):
+        return LeaveRequestCount(total=len(self.all_my_leave_requests()))
+
+    @staticmethod
+    def creation_key(item):
+        if not item.created_at:
+            raise JiraError("JIRA_INVALID_RESPONSE", "Jira не вернула дату создания заявки.")
+        stamp = datetime.fromisoformat(item.created_at)
+        if stamp.utcoffset() is None:
+            raise JiraError("JIRA_INVALID_RESPONSE", "Дата создания без часового пояса.")
+        return stamp.timestamp(), int(item.key.rsplit("-", 1)[-1])
+
+    def search_my_leave_requests(
+        self, *, status="all", kind="", text="", date_from="", date_to="", date_field="absence"
+    ):
+        rows = self.all_my_leave_requests()
+        zone = None
+        try:
+            lower = date.fromisoformat(date_from) if date_from else None
+            upper = date.fromisoformat(date_to) if date_to else None
+            if lower and upper and upper < lower:
+                raise ValueError
+            if lower or upper:
+                zone = ZoneInfo(self.client.myself()["timeZone"])
+        except (ValueError, KeyError):
+            raise JiraError("JIRA_INVALID_REQUEST", "Уточните период поиска.") from None
+        if kind:
+            options = next(
+                f.options for f in self.get_leave_fields() if f.id == self.config.kind_field
+            )
+            option = next(
+                (o for o in options if kind.casefold().strip() in {o.id, o.label.casefold()}), None
+            )
+            if option is None:
+                raise JiraError(
+                    "JIRA_INVALID_REQUEST", "Для поиска выберите точный вид отсутствия из формы."
+                )
+            rows = [
+                r
+                for r in rows
+                if (r.fields.get(self.config.kind_field) or {}).get("id") == option.id
+            ]
+        result = []
+        for row in rows:
+            if text and text.casefold() not in (row.summary + " " + row.key).casefold():
+                continue
+            if lower or upper:
+                a = (
+                    row.created_at
+                    if date_field == "created"
+                    else row.fields.get(self.config.start_field)
+                )
+                b = a if date_field == "created" else row.fields.get(self.config.end_field)
+                if not a or not b:
+                    raise JiraError("JIRA_INVALID_RESPONSE", "У заявки отсутствуют даты.")
+                try:
+                    start_time, end_time = datetime.fromisoformat(a), datetime.fromisoformat(b)
+                    if start_time.utcoffset() is None or end_time.utcoffset() is None:
+                        raise ValueError
+                except (ValueError, TypeError):
+                    raise JiraError("JIRA_INVALID_RESPONSE", "Некорректные даты заявки.") from None
+                lower_time = datetime.combine(lower, datetime.min.time(), zone) if lower else None
+                upper_time = (
+                    datetime.combine(upper + timedelta(days=1), datetime.min.time(), zone)
+                    if upper
+                    else None
+                )
+                if (
+                    lower_time
+                    and (
+                        start_time < lower_time
+                        if date_field == "created"
+                        else end_time <= lower_time
+                    )
+                ) or (upper_time and start_time >= upper_time):
+                    continue
+            if status != "all" and self.approval_decision(row.key) != status:
+                continue
+            result.append(row)
+        return sorted(result, key=self.creation_key, reverse=True)
+
+    def latest_my_leave_request(self):
+        rows = self.search_my_leave_requests()
+        return rows[0] if rows else None
+
+    def approval_history(self, key):
+        rows, start = [], 0
+        for _ in range(100):
+            page = self.get_leave_approvals(key, start=start)
+            rows.extend(page.items)
+            if not page.has_more:
+                return sorted(
+                    rows,
+                    key=lambda a: (
+                        datetime.fromisoformat(a.created_at).timestamp()
+                        if a.created_at
+                        else int(a.id)
+                    ),
+                )
+            start = page.next_start_at
+        raise JiraError("TOOL_RESULT_TOO_LARGE", "Слишком много этапов согласования.")
+
+    def approval_decision(self, key):
+        rows = self.approval_history(key)
+        return rows[-1].decision if rows else "none"
+
+    def refusal_comments(self, key):
+        approvals = self.approval_history(key)
+        if not approvals or approvals[-1].decision != "declined":
+            raise JiraError(
+                "JIRA_INVALID_REQUEST", "У этой заявки нет актуального отказа согласующего."
+            )
+        approval = approvals[-1]
+        authors = {a for a, decision in approval.approvers.items() if decision == "declined"}
+        rows, start = [], 0
+        for _ in range(100):
+            page = self.get_leave_comments(key, start=start)
+            for c in page.items:
+                if (
+                    c.public
+                    and c.author_account_id in authors
+                    and (
+                        not approval.created_at
+                        or datetime.fromisoformat(c.created_at)
+                        >= datetime.fromisoformat(approval.created_at)
+                    )
+                ):
+                    rows.append(c)
+            if not page.has_more:
+                return rows
+            start = page.next_start_at
+        raise JiraError("TOOL_RESULT_TOO_LARGE", "Слишком много комментариев.")
 
     def get_leave_approvals(
         self, issue_key: str, *, start: int = 0, limit: int = 50
@@ -306,6 +446,8 @@ class JiraLeaveTools:
                 id=r["id"],
                 name=r["name"],
                 decision=r["finalDecision"],
+                created_at=r.get("createdDate", {}).get("iso8601"),
+                decided_at=r.get("completedDate", {}).get("iso8601"),
                 approvers={
                     a["approver"]["accountId"]: a["approverDecision"] for a in r["approvers"]
                 },
@@ -325,6 +467,7 @@ class JiraLeaveTools:
                 text=r["body"],
                 public=r["public"],
                 author=(r.get("author") or {}).get("displayName"),
+                author_account_id=(r.get("author") or {}).get("accountId"),
                 created_at=r["created"]["iso8601"],
             ),
             start,

@@ -8,7 +8,7 @@ from langgraph.graph import END, START, StateGraph
 
 from agent.clients.llm import parse_json_content
 from agent.conversation import history_records, validate_conversation
-from agent.leave_flow import leave_type_choices, run_leave
+from agent.leave_flow import run_leave
 from agent.prompts import ANSWER_PROMPT, CONVERSATION_PROMPT, TOOL_ANSWER_PROMPT
 from agent.schemas import (
     AgentAnswer,
@@ -72,7 +72,12 @@ def build_graph(agent, checkpointer, deadline: Deadline):
             (lambda: agent.jira_factory(deadline).client.myself())
             if agent.jira_factory is not None
             else None,
+            (lambda: agent.leave_store.collecting(agent.user_id))
+            if agent.leave_store and agent.user_id
+            else None,
         )
+        if prepared.intent == "leave" and prepared.leave.action == "draft":
+            prepared.needs_clarification = False
         update = {"history": [h.model_dump() for h in history], "prepared": prepared.model_dump()}
         missing = missing_jira_argument(prepared.jira) if prepared.intent == "jira" else None
         if missing:
@@ -82,21 +87,6 @@ def build_graph(agent, checkpointer, deadline: Deadline):
                     content=missing, status="needs_clarification", sources=[], basis="tools"
                 ).model_dump(),
             }
-        if (
-            prepared.needs_clarification
-            and prepared.intent == "leave"
-            and prepared.leave.action == "draft"
-        ):
-            options = leave_type_choices(agent, deadline)
-            if prepared.leave.kind.casefold().strip() not in {
-                v for o in options for v in (o.label.casefold(), o.id)
-            } or any(
-                w in prepared.clarification.casefold()
-                for w in ("тип", "вид отсутствия", "вид отпуска")
-            ):
-                prepared.clarification += "\n\nДоступные виды отсутствия:\n" + "\n".join(
-                    "- " + o.label for o in options
-                )
         if prepared.needs_clarification:
             update["answer"] = AgentAnswer(
                 content=(

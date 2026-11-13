@@ -1,6 +1,6 @@
 import { ApiFailure, localError } from './api.ts';
 import type { ChatApi } from './api.ts';
-import type { ChatView, HistoryPage, Message, PendingRequest } from './types.ts';
+import type { ChatView, HistoryPage, Message, PendingRequest, DraftValues } from './types.ts';
 
 const OUTBOX_KEY = 'ai-buddy.pending.v1';
 type OutboxStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
@@ -99,7 +99,7 @@ export class ChatStore {
     const results = await Promise.all(watched.map(m => this.api.status(m.id)));
     for (const pair of results) this.applyResult(pair);
     const cards = this.view.messages.filter(m => m.role === 'assistant' && m.confirmation
-      && ['draft', 'sending', 'cancelled'].includes(m.confirmation.state));
+      && ['draft', 'sending', 'cancelled', 'collecting'].includes(m.confirmation.state));
     const states = await Promise.all(cards.map(async m => ({ ...m, confirmation: await this.api.leaveState(m.id) })));
     this.update({ messages: mergeMessages(this.view.messages, states) });
     if (this.view.messages.some(m => m.drafts !== undefined)) {
@@ -158,11 +158,11 @@ export class ChatStore {
     return this.resume();
   };
 
-  renameDraft = async (id: string, summary: string): Promise<boolean> => {
+  editDraft = async (id: string, values: DraftValues): Promise<boolean> => {
     if (this.view.renamingDraft || this.pending) return false;
     this.update({ renamingDraft: id, error: undefined });
     try {
-      await this.api.renameDraft(id, summary);
+      await this.api.editDraft(id, values);
       await this.loadLatest();
       return true;
     } catch (error) { this.update({ error: this.failure(error) }); return false; }

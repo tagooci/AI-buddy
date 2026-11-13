@@ -107,8 +107,14 @@ class LeaveRequest(StrictModel):
         "cancel",
         "my_requests",
         "drafts",
+        "resume_draft",
         "delete_drafts",
         "count",
+        "latest",
+        "search",
+        "refusal",
+        "revise_refused",
+        "recover",
     ] = "fields"
     issue_key: str = Field(default="", max_length=100)
     summary: str = Field(default="", max_length=255)
@@ -116,6 +122,13 @@ class LeaveRequest(StrictModel):
     starts_at: str = Field(default="", max_length=100)
     ends_at: str = Field(default="", max_length=100)
     confirmation_id: str = Field(default="", max_length=32)
+    fresh: bool = False
+    status_filter: Literal["all", "pending", "approved", "declined"] = "all"
+    kind_filter: str = Field(default="", max_length=255)
+    search_text: str = Field(default="", max_length=255)
+    date_from: str = Field(default="", max_length=10)
+    date_to: str = Field(default="", max_length=10)
+    date_field: Literal["created", "absence"] = "absence"
     start_at: int = Field(default=0, ge=0)
     limit: int = Field(default=20, ge=1, le=50)
 

@@ -1,18 +1,24 @@
-import type { AdaptationChecklist, AdaptationTask, ChatError, HistoryPage, Message, MessagePair, PendingRequest, LeaveState, DraftPage } from './types.ts';
+import type { AdaptationChecklist, AdaptationTask, ChatError, HistoryPage, Message, MessagePair, PendingRequest, LeaveState, DraftPage, DraftValues, DraftEditorData } from './types.ts';
 
 function object(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
 function confirmation(value: unknown): value is { state: LeaveState; summary?: string } {
-  return object(value) && (value.summary === undefined || typeof value.summary === 'string') && ['draft', 'sending', 'succeeded', 'cancelled', 'deleted'].includes(String(value.state));
+  return object(value) && (value.summary === undefined || typeof value.summary === 'string') && ['draft', 'sending', 'succeeded', 'cancelled', 'deleted', 'collecting'].includes(String(value.state));
 }
 
 function draftPage(value: unknown): value is DraftPage {
   return object(value) && Number.isInteger(value.draft_count) && Number(value.draft_count) >= 0
     && Array.isArray(value.drafts) && value.drafts.length <= Number(value.draft_count)
     && value.drafts.every(d => object(d) && ['id', 'summary', 'starts_at', 'ends_at'].every(k => typeof d[k] === 'string')
-      && ['draft', 'cancelled'].includes(String(d.state)));
+      && ['draft', 'cancelled', 'collecting'].includes(String(d.state)));
+}
+
+function editorData(value: unknown): value is DraftEditorData {
+  return object(value) && object(value.values)
+    && ['summary', 'kind_id', 'starts_at', 'ends_at'].every(k => typeof (value.values as Record<string, unknown>)[k] === 'string')
+    && Array.isArray(value.options) && value.options.every(o => object(o) && typeof o.id === 'string' && typeof o.label === 'string');
 }
 
 function message(value: unknown): value is Message {
@@ -94,6 +100,8 @@ async function request<T>(url: string, validate: (value: unknown) => value is T,
 }
 
 export const chatApi = {
+  editableDraft: (id: string) => request(`/api/messages/${encodeURIComponent(id)}/leave-edit`, editorData),
+  editDraft: (id: string, values: DraftValues) => request(`/api/messages/${encodeURIComponent(id)}/leave-edit`, confirmation, values),
   renameDraft: (id: string, summary: string) => request(`/api/messages/${encodeURIComponent(id)}/leave-title`, confirmation, { summary }),
   drafts: () => request('/api/leave-drafts', draftPage),
   deleteDraft: (id: string) => request(`/api/leave-drafts/${encodeURIComponent(id)}/delete`, confirmation, {}),

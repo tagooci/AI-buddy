@@ -49,3 +49,4 @@ class AgentAnswer(BaseModel):
     basis: Literal["documents", "conversation", "tools"] = "documents"
     # Trusted graph metadata; never supplied by answer generation.
     show_leave_drafts: bool = False
+    leave_draft_id: str | None = None

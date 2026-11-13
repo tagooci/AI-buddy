@@ -12,7 +12,11 @@ def draft_for_message(user_id, message_id):
     row = (
         db.session.execute(
             select(leave_operations)
-            .join(Message, leave_operations.c.origin_id == cast(Message.reply_to_id, String))
+            .join(
+                Message,
+                (leave_operations.c.origin_id == cast(Message.reply_to_id, String))
+                | (Message.leave_action["draft_id"].as_string() == leave_operations.c.id),
+            )
             .where(
                 Message.id == message_id,
                 Message.user_id == user_id,
@@ -33,22 +37,25 @@ def list_drafts(user_id):
 
     where = (
         leave_operations.c.user_id == str(user_id),
-        leave_operations.c.state.in_(["draft", "cancelled"]),
+        leave_operations.c.state.in_(["draft", "cancelled", "collecting"]),
     )
     count = db.session.execute(
         select(func.count()).select_from(leave_operations).where(*where)
     ).scalar_one()
     rows = db.session.execute(
-        select(leave_operations).where(*where).order_by(leave_operations.c.id).limit(50)
+        select(leave_operations)
+        .where(*where)
+        .order_by(leave_operations.c.created_at.desc(), leave_operations.c.id.desc())
+        .limit(50)
     ).mappings()
     return {
         "draft_count": count,
         "drafts": [
             {
                 "id": row["id"],
-                "summary": row["payload"]["summary"],
-                "starts_at": row["payload"]["starts_at"],
-                "ends_at": row["payload"]["ends_at"],
+                "summary": row["payload"].get("summary") or "Незаконченная заявка",
+                "starts_at": row["payload"].get("starts_at", ""),
+                "ends_at": row["payload"].get("ends_at", ""),
                 "state": row["state"],
             }
             for row in rows

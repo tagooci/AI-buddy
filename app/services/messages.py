@@ -9,6 +9,7 @@ from uuid import UUID
 from sqlalchemy import select, tuple_
 from sqlalchemy.orm import selectinload
 
+from agent.leave_presentation import display_date
 from agent.leave_store import leave_operations
 from app.errors import ApiError
 from app.extensions import db
@@ -61,7 +62,11 @@ def serialize_message(message: Message) -> dict[str, Any]:
             db.session.execute(
                 select(leave_operations).where(
                     leave_operations.c.user_id == str(message.user_id),
-                    leave_operations.c.origin_id == str(message.reply_to_id),
+                    (
+                        leave_operations.c.id == message.leave_action["draft_id"]
+                        if (message.leave_action or {}).get("kind") == "draft_preview"
+                        else leave_operations.c.origin_id == str(message.reply_to_id)
+                    ),
                 )
             )
             .mappings()
@@ -80,6 +85,18 @@ def serialize_message(message: Message) -> dict[str, Any]:
                     content = re.sub(
                         r"Название:.*?(?=\sВид:)", lambda _: "Название: " + title, content
                     )
+            payload = draft["payload"]
+            for name, key in [("Начало", "starts_at"), ("Окончание", "ends_at")]:
+                if payload.get(key):
+                    content = re.sub(
+                        r"(?m)^(- " + name + r":)[^\n]*",
+                        lambda m: m[1] + " " + display_date(payload[key]),
+                        content,
+                    )
+            label = (draft["result"] or {}).get("kind_label")
+            if label:
+                content = re.sub(r"(?m)^(- Вид:)[^\n]*", lambda m: m[1] + " " + label, content)
+            content = re.sub(r" \(UTC[+-]\d{4}\)", "", content)
             # Older saved previews still work with buttons, without exposing their command.
             content = content.replace(
                 f"Для отправки напишите:\nОтправить заявку {draft['id']}",
