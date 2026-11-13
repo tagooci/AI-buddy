@@ -11,6 +11,8 @@ function readPending(storage?: OutboxStorage): PendingRequest | undefined {
     if (!value || typeof value.client_request_id !== 'string'
       || !/^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(value.client_request_id)) return;
     if (value.kind === 'send' && typeof value.text === 'string' && value.text.trim()) return value;
+    if (value.kind === 'leave' && typeof value.message_id === 'string'
+      && ['confirm', 'cancel'].includes(value.decision)) return value;
     if (value.kind === 'retry' && typeof value.message_id === 'string') return value;
   } catch { /* Storage may be unavailable in private browsing. */ }
 }
@@ -96,6 +98,14 @@ export class ChatStore {
     const watched = this.view.messages.filter(m => m.role === 'user' && ['processing', 'stopping'].includes(m.status));
     const results = await Promise.all(watched.map(m => this.api.status(m.id)));
     for (const pair of results) this.applyResult(pair);
+    const cards = this.view.messages.filter(m => m.role === 'assistant' && m.confirmation
+      && ['draft', 'sending', 'cancelled'].includes(m.confirmation.state));
+    const states = await Promise.all(cards.map(async m => ({ ...m, confirmation: await this.api.leaveState(m.id) })));
+    this.update({ messages: mergeMessages(this.view.messages, states) });
+    if (this.view.messages.some(m => m.drafts !== undefined)) {
+      const page = await this.api.drafts();
+      this.update({ messages: this.view.messages.map(m => m.drafts !== undefined ? { ...m, ...page } : m) });
+    }
   }
 
   private failure(error: unknown) {
@@ -145,6 +155,33 @@ export class ChatStore {
       return false;
     }
     this.savePending({ kind: 'send', text, client_request_id: crypto.randomUUID() });
+    return this.resume();
+  };
+
+  renameDraft = async (id: string, summary: string): Promise<boolean> => {
+    if (this.view.renamingDraft || this.pending) return false;
+    this.update({ renamingDraft: id, error: undefined });
+    try {
+      await this.api.renameDraft(id, summary);
+      await this.loadLatest();
+      return true;
+    } catch (error) { this.update({ error: this.failure(error) }); return false; }
+    finally { this.update({ renamingDraft: undefined }); }
+  };
+
+  deleteDraft = async (id: string): Promise<void> => {
+    if (this.view.deletingDraft || this.pending) return;
+    this.update({ deletingDraft: id, error: undefined });
+    try {
+      await this.api.deleteDraft(id);
+      await this.loadLatest();
+    } catch (error) { this.update({ error: this.failure(error) }); }
+    finally { this.update({ deletingDraft: undefined }); }
+  };
+
+  decideLeave = async (messageId: string, decision: 'confirm' | 'cancel'): Promise<boolean> => {
+    if (this.pending || this.submitting) return false;
+    this.savePending({ kind: 'leave', message_id: messageId, decision, client_request_id: crypto.randomUUID() });
     return this.resume();
   };
 

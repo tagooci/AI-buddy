@@ -1,14 +1,27 @@
-import type { AdaptationChecklist, AdaptationTask, ChatError, HistoryPage, Message, MessagePair, PendingRequest } from './types.ts';
+import type { AdaptationChecklist, AdaptationTask, ChatError, HistoryPage, Message, MessagePair, PendingRequest, LeaveState, DraftPage } from './types.ts';
 
 function object(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
+}
+
+function confirmation(value: unknown): value is { state: LeaveState; summary?: string } {
+  return object(value) && (value.summary === undefined || typeof value.summary === 'string') && ['draft', 'sending', 'succeeded', 'cancelled', 'deleted'].includes(String(value.state));
+}
+
+function draftPage(value: unknown): value is DraftPage {
+  return object(value) && Number.isInteger(value.draft_count) && Number(value.draft_count) >= 0
+    && Array.isArray(value.drafts) && value.drafts.length <= Number(value.draft_count)
+    && value.drafts.every(d => object(d) && ['id', 'summary', 'starts_at', 'ends_at'].every(k => typeof d[k] === 'string')
+      && ['draft', 'cancelled'].includes(String(d.state)));
 }
 
 function message(value: unknown): value is Message {
   if (!object(value)) return false;
   const statuses = value.role === 'user' ? ['processing', 'stopping', 'paused', 'completed', 'failed']
     : value.role === 'assistant' ? ['answered', 'needs_clarification', 'insufficient_context'] : [];
-  return typeof value.id === 'string' && typeof value.content === 'string'
+  return (value.drafts === undefined || draftPage(value))
+    && (value.confirmation === undefined || confirmation(value.confirmation))
+    && typeof value.id === 'string' && typeof value.content === 'string'
     && typeof value.created_at === 'string' && Number.isFinite(Date.parse(value.created_at))
     && typeof value.status === 'string' && statuses.includes(value.status)
     && Array.isArray(value.sources) && value.sources.every(source => object(source)
@@ -81,12 +94,19 @@ async function request<T>(url: string, validate: (value: unknown) => value is T,
 }
 
 export const chatApi = {
+  renameDraft: (id: string, summary: string) => request(`/api/messages/${encodeURIComponent(id)}/leave-title`, confirmation, { summary }),
+  drafts: () => request('/api/leave-drafts', draftPage),
+  deleteDraft: (id: string) => request(`/api/leave-drafts/${encodeURIComponent(id)}/delete`, confirmation, {}),
+  leaveState: (id: string) => request(`/api/messages/${encodeURIComponent(id)}/leave-decision`, confirmation),
   control: (id: string, action: 'stop' | 'resume') => request(`/api/messages/${encodeURIComponent(id)}/${action}`, pair, {}),
   status: (id: string) => request(`/api/messages/${encodeURIComponent(id)}`, pair),
   history: (before?: string) => request(`/api/messages?${new URLSearchParams({ limit: '20', ...(before ? { before } : {}) })}`, history),
   submit: (pending: PendingRequest) => pending.kind === 'send'
     ? request('/api/messages', pair, { text: pending.text, client_request_id: pending.client_request_id })
-    : request(`/api/messages/${encodeURIComponent(pending.message_id)}/retry`, pair, { client_request_id: pending.client_request_id }),
+    : pending.kind === 'leave'
+      ? request(`/api/messages/${encodeURIComponent(pending.message_id)}/leave-decision`, pair,
+        { decision: pending.decision, client_request_id: pending.client_request_id })
+      : request(`/api/messages/${encodeURIComponent(pending.message_id)}/retry`, pair, { client_request_id: pending.client_request_id }),
 };
 
 export type ChatApi = typeof chatApi;

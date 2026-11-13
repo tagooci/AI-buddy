@@ -6,8 +6,9 @@ from flask import current_app
 from langgraph.checkpoint.postgres import PostgresSaver
 from sqlalchemy import select
 
-from agent.config import AgentConfig
+from agent.config import AgentConfig, _database_engine
 from agent.graph import build_graph, drive_graph
+from agent.leave_store import LeaveStore
 from agent.schemas import Deadline
 from agent.service import Agent
 from agent.tool_results import jira_for_demo_user
@@ -54,6 +55,8 @@ def _worker(app, pending):
                 agent = Agent(
                     cfg,
                     user_id=run_user_id,
+                    operation_id=pending.message_id,
+                    leave_store=LeaveStore(_database_engine(cfg.database_url)),
                     jira_factory=lambda budget: jira_for_demo_user(
                         run_user_id, demo_user_id, budget
                     ),

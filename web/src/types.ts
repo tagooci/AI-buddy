@@ -5,11 +5,26 @@ export interface Source {
   url: string;
 }
 
+export type LeaveState = 'draft' | 'sending' | 'succeeded' | 'cancelled' | 'deleted';
+
+export interface LeaveDraft {
+  id: string;
+  summary: string;
+  starts_at: string;
+  ends_at: string;
+  state: 'draft' | 'cancelled';
+}
+
+export interface DraftPage { drafts: LeaveDraft[]; draft_count: number }
+
 interface MessageBase {
   id: string;
   content: string;
   sources: Source[];
   created_at: string;
+  confirmation?: { state: LeaveState; summary?: string };
+  drafts?: LeaveDraft[];
+  draft_count?: number;
 }
 
 export type Message = MessageBase & (
@@ -31,6 +46,7 @@ export interface MessagePair {
 export type PendingRequest = { client_request_id: string } & (
   | { kind: 'send'; text: string }
   | { kind: 'retry'; message_id: string }
+  | { kind: 'leave'; message_id: string; decision: 'confirm' | 'cancel' }
 );
 
 export interface ChatError {
@@ -47,6 +63,8 @@ export interface ChatView {
   canResume: boolean;
   pendingText?: string;
   sentText?: string;
+  deletingDraft?: string;
+  renamingDraft?: string;
 }
 
 export interface AdaptationTask {

@@ -6,6 +6,9 @@ import type { ChatView, Message, Source } from '../types';
 interface ChatProps {
   view: ChatView;
   onSend: (text: string) => Promise<boolean>;
+  onLeaveDecision: (id: string, decision: 'confirm' | 'cancel') => Promise<boolean>;
+  onDeleteDraft: (id: string) => Promise<void>;
+  onRenameDraft: (id: string, summary: string) => Promise<boolean>;
   onRetry: (messageId: string) => Promise<boolean>;
   onRefresh: () => Promise<boolean>;
   onLoadMore: () => Promise<void>;
@@ -29,16 +32,62 @@ function SourceLink({ source }: { source: Source }) {
   </a>;
 }
 
-function ChatMessage({ message, onRetry }: { message: Message; onRetry?: ChatProps['onRetry'] }) {
+function ChatMessage({ message, onRetry, onLeaveDecision, onDeleteDraft, onRenameDraft, deletingDraft, disabled }: {
+  message: Message; onRetry?: ChatProps['onRetry']; onLeaveDecision: ChatProps['onLeaveDecision']; onDeleteDraft: ChatProps['onDeleteDraft']; onRenameDraft: ChatProps['onRenameDraft']; deletingDraft?: string; disabled: boolean;
+}) {
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [title, setTitle] = useState('');
+  let content = message.content;
+  if (message.confirmation?.summary) {
+    const summary = message.confirmation.summary;
+    content = /(^|\n)(?:- )?Название:/.test(content)
+      ? content.replace(/(^|\n)((?:- )?Название:)[^\n]*/, (_, start, label) => `${start}${label} ${summary}`)
+      : content.replace(/Название:.*?(?=\sВид:)/, () => `Название: ${summary}`);
+  }
   return <article className={`message message-${message.role}`} aria-label={message.role === 'user' ? 'Ваш вопрос' : 'Ответ AI Buddy'}>
     <div className="message-body">
       {message.role === 'user' ? <p>{message.content}</p> : <ReactMarkdown
         components={{ a: ({ href, children }) => <a href={safeUrl(href ?? '')} target="_blank" rel="noopener noreferrer">{children}</a> }}
-      >{message.content}</ReactMarkdown>}
+      >{content}</ReactMarkdown>}
     </div>
-    {message.role === 'assistant' && message.status !== 'answered' && <span className="answer-status">
+    {message.role === 'assistant' && message.status !== 'answered' && !message.confirmation && <span className="answer-status">
       {message.status === 'needs_clarification' ? 'Нужно уточнение' : 'Недостаточно информации в базе знаний'}
     </span>}
+    {message.role === 'assistant' && message.confirmation?.state === 'draft' && <div className="draft-title-editor">
+      {editingTitle ? <>
+        <label>Название заявки<input aria-label="Название заявки" maxLength={255} value={title}
+          disabled={disabled} onChange={e => setTitle(e.target.value)} /></label>
+        <div className="leave-confirmation">
+          <button className="leave-confirm" disabled={disabled || !title.trim()} onClick={async () => {
+            if (await onRenameDraft(message.id, title.trim())) setEditingTitle(false);
+          }}>Сохранить название</button>
+          <button className="leave-cancel" disabled={disabled} onClick={() => setEditingTitle(false)}>Не менять</button>
+        </div>
+      </> : <button className="text-button" disabled={disabled} onClick={() => {
+        setTitle(message.confirmation?.summary ?? ''); setEditingTitle(true);
+      }}>Изменить название</button>}
+    </div>}
+    {message.role === 'assistant' && message.confirmation && <div className="leave-confirmation" aria-label="Подтверждение заявки">
+      {message.confirmation.state === 'draft' ? <>
+        <button className="leave-confirm" disabled={disabled || editingTitle} onClick={() => { void onLeaveDecision(message.id, 'confirm'); }}>Подтвердить</button>
+        <button className="leave-cancel" disabled={disabled} onClick={() => { void onLeaveDecision(message.id, 'cancel'); }}>Отменить</button>
+      </> : <span className="leave-state" role="status">
+        {message.confirmation.state === 'deleted' ? 'Черновик удалён' : message.confirmation.state === 'succeeded' ? 'Заявка отправлена' : message.confirmation.state === 'cancelled'
+          ? 'Заявка отменена' : 'Отправка начата. Проверьте статус в Jira.'}
+      </span>}
+    </div>}
+    {message.role === 'assistant' && message.drafts !== undefined && <section className="leave-drafts" aria-label="Черновики заявок">
+      <p className="draft-count">Сохранённых черновиков: {message.draft_count ?? message.drafts.length}</p>
+      {message.drafts.length === 0 ? <p>Черновиков для удаления нет.</p> : <ul>
+        {message.drafts.map(d => <li key={d.id} className="leave-draft-row">
+          <div><strong>{d.summary}</strong><p>{draftDate(d.starts_at)} — {draftDate(d.ends_at)}</p>
+            {d.state === 'cancelled' && <small>Отменён</small>}</div>
+          <button className="leave-cancel" disabled={disabled} onClick={() => { void onDeleteDraft(d.id); }}>
+            {deletingDraft === d.id ? 'Удаляем…' : 'Удалить'}</button>
+        </li>)}
+      </ul>}
+      {(message.draft_count ?? 0) > message.drafts.length && <small>Показаны первые {message.drafts.length}. После удаления появятся следующие.</small>}
+    </section>}
     {message.sources.length > 0 && <div className="sources" aria-label="Источники">
       {message.sources.map((source, index) => <SourceLink key={`${source.url}-${index}`} source={source} />)}
     </div>}
@@ -49,13 +98,21 @@ function ChatMessage({ message, onRetry }: { message: Message; onRetry?: ChatPro
   </article>;
 }
 
+function draftDate(value: string) {
+  // Keep the same timezone shown in the original draft preview.
+  const parts = value.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}).*?(Z|[+-]\d{2}:?\d{2})$/);
+  if (!parts) return value;
+  const [, year, month, day, hour, minute, zone] = parts;
+  return `${day}.${month}.${year} ${hour}:${minute} (UTC${zone === 'Z' ? '+0000' : zone.replace(':', '')})`;
+}
+
 function dateLabel(timestamp: string) {
   const date = new Date(timestamp);
   if (Number.isNaN(date.getTime())) return '';
   return date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
 }
 
-export function Chat({ view, onSend, onRetry, onRefresh, onLoadMore, onResume, onControl }: ChatProps) {
+export function Chat({ view, onSend, onRetry, onRefresh, onLoadMore, onResume, onControl, onLeaveDecision, onDeleteDraft, onRenameDraft }: ChatProps) {
   const [draft, setDraft] = useState('');
   const conversation = useRef<HTMLDivElement>(null);
   const prependScroll = useRef<{ height: number; top: number } | undefined>(undefined);
@@ -125,7 +182,9 @@ export function Chat({ view, onSend, onRetry, onRefresh, onLoadMore, onResume, o
         {view.messages.map((message, index) => <div key={message.id}>
           {(index === 0 || dateLabel(view.messages[index - 1].created_at) !== dateLabel(message.created_at)) &&
             <div className="date-divider">{dateLabel(message.created_at)}</div>}
-          <ChatMessage message={message} onRetry={view.canResume ? undefined : onRetry} />
+          <ChatMessage message={message} onRetry={view.canResume ? undefined : onRetry}
+            onLeaveDecision={onLeaveDecision} onDeleteDraft={onDeleteDraft} onRenameDraft={onRenameDraft} deletingDraft={view.deletingDraft}
+            disabled={busy || view.canResume || Boolean(view.deletingDraft) || Boolean(view.renamingDraft)} />
         </div>)}
       </div>
       {view.pendingText && <article className="message message-user" aria-label="Отправляемый вопрос"><div className="message-body"><p>{view.pendingText}</p></div></article>}

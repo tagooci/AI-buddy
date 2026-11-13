@@ -198,3 +198,25 @@ a:hover { text-decoration: underline; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+.leave-confirmation { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+.leave-confirm, .leave-cancel { border-radius: 10px; padding: 10px 18px; font-size: 14px; font-weight: 500; }
+.leave-confirm { background: #8c4bdf; color: white; }
+.leave-confirm:hover:enabled { background: #7639c4; }
+.leave-cancel { background: #f2edf7; color: #68418a; }
+.leave-cancel:hover:enabled { background: #e8dff1; }
+.leave-confirm:disabled, .leave-cancel:disabled { opacity: .5; }
+.leave-state { font-size: 13px; color: #81758f; }
+
+.leave-drafts { margin-top: 16px; }
+.leave-drafts ul { padding: 0; margin: 10px 0; list-style: none; }
+.leave-draft-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 0; border-bottom: 1px solid #eee8f4; }
+.leave-draft-row > div { min-width: 0; overflow-wrap: anywhere; }
+.leave-draft-row p { margin: 5px 0; font-size: 13px; color: #81758f; }
+.leave-draft-row small { color: #81758f; }
+.leave-draft-row button { flex-shrink: 0; }
+.draft-count { font-size: 14px; font-weight: 500; }
+
+.draft-title-editor { margin-top: 12px; }
+.draft-title-editor label { display: block; font-size: 13px; color: #81758f; }
+.draft-title-editor input { display: block; width: 100%; box-sizing: border-box; margin-top: 6px; padding: 10px 12px; border: 1px solid #cdb8e5; border-radius: 10px; font: inherit; color: #292031; background: white; }

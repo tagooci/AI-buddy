@@ -1,3 +1,4 @@
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -24,4 +25,10 @@ class CreateMessageRequest(BaseModel):
 class RetryMessageRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    client_request_id: UUID
+
+
+class LeaveDecisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    decision: Literal["confirm", "cancel"]
     client_request_id: UUID

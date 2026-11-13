@@ -96,9 +96,34 @@ class JiraRequest(StrictModel):
     start_at: int = Field(default=0, ge=0)
 
 
+class LeaveRequest(StrictModel):
+    action: Literal[
+        "fields",
+        "draft",
+        "request",
+        "approvals",
+        "comments",
+        "confirm",
+        "cancel",
+        "my_requests",
+        "drafts",
+        "delete_drafts",
+        "count",
+    ] = "fields"
+    issue_key: str = Field(default="", max_length=100)
+    summary: str = Field(default="", max_length=255)
+    kind: str = Field(default="", max_length=255)
+    starts_at: str = Field(default="", max_length=100)
+    ends_at: str = Field(default="", max_length=100)
+    confirmation_id: str = Field(default="", max_length=32)
+    start_at: int = Field(default=0, ge=0)
+    limit: int = Field(default=20, ge=1, le=50)
+
+
 class PreparedQuery(StrictModel):
-    intent: Literal["documents", "conversation", "team", "jira"] = "documents"
+    intent: Literal["documents", "conversation", "team", "jira", "leave"] = "documents"
     jira: JiraRequest = Field(default_factory=JiraRequest)
+    leave: LeaveRequest = Field(default_factory=LeaveRequest)
     query: str = Field(min_length=1, max_length=2000)
     needs_clarification: bool = False
     clarification: str = Field(default="", max_length=1000)

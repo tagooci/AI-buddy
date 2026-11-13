@@ -1,6 +1,7 @@
 import base64
 import binascii
 import json
+import re
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -8,6 +9,7 @@ from uuid import UUID
 from sqlalchemy import select, tuple_
 from sqlalchemy.orm import selectinload
 
+from agent.leave_store import leave_operations
 from app.errors import ApiError
 from app.extensions import db
 from app.models import Message
@@ -38,10 +40,55 @@ def _decode_cursor(cursor: str) -> tuple[datetime, UUID]:
 
 
 def serialize_message(message: Message) -> dict[str, Any]:
-    return {
+    content = message.content
+    confirmation = None
+    legacy = re.fullmatch(r"(Отправить|Отменить) заявку ([a-f0-9]{32})[.!]?", content, re.I)
+    if message.role == "user" and legacy:
+        owned = db.session.execute(
+            select(leave_operations.c.id).where(
+                leave_operations.c.id == legacy.group(2),
+                leave_operations.c.user_id == str(message.user_id),
+            )
+        ).scalar_one_or_none()
+        if owned:
+            content = (
+                "Подтвердить отправку заявки"
+                if legacy.group(1).casefold() == "отправить"
+                else "Отменить заявку"
+            )
+    if message.role == "assistant" and message.reply_to_id:
+        draft = (
+            db.session.execute(
+                select(leave_operations).where(
+                    leave_operations.c.user_id == str(message.user_id),
+                    leave_operations.c.origin_id == str(message.reply_to_id),
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if draft:
+            confirmation = {"state": draft["state"]}
+            if draft["payload"].get("summary"):
+                title = draft["payload"]["summary"]
+                confirmation["summary"] = title
+                if re.search(r"(?m)^(?:- )?Название:", content):
+                    content = re.sub(
+                        r"(?m)^((?:- )?Название:)[^\n]*", lambda m: m[1] + " " + title, content
+                    )
+                else:
+                    content = re.sub(
+                        r"Название:.*?(?=\sВид:)", lambda _: "Название: " + title, content
+                    )
+            # Older saved previews still work with buttons, without exposing their command.
+            content = content.replace(
+                f"Для отправки напишите:\nОтправить заявку {draft['id']}",
+                "Проверьте данные и подтвердите отправку.",
+            )
+    result = {
         "id": str(message.id),
         "role": message.role,
-        "content": message.content,
+        "content": content,
         "status": message.status,
         "sources": [
             {"title": source.title, "section": source.section, "url": source.url}
@@ -49,6 +96,13 @@ def serialize_message(message: Message) -> dict[str, Any]:
         ],
         "created_at": message.created_at.astimezone(UTC).isoformat().replace("+00:00", "Z"),
     }
+    if confirmation is not None:
+        result["confirmation"] = confirmation
+    if message.role == "assistant" and (message.leave_action or {}).get("kind") == "draft_list":
+        from app.services.leave_actions import list_drafts
+
+        result.update(list_drafts(message.user_id))
+    return result
 
 
 def get_message_page(user_id: UUID, limit: int = 20, before: str | None = None) -> dict[str, Any]:

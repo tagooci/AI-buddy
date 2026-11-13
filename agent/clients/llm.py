@@ -163,23 +163,68 @@ class LLMClient:
         *,
         model: str | None = None,
     ) -> BaseModel:
-        message = self.chat(
-            [
+        json_schema = schema.model_json_schema()
+        # Log only schema-owned field names and error codes, never input/model values.
+        field_names = set()
+
+        def collect(node):
+            if isinstance(node, dict):
+                field_names.update(node.get("properties", {}))
+                for child in node.values():
+                    collect(child)
+            elif isinstance(node, list):
+                for child in node:
+                    collect(child)
+
+        collect(json_schema)
+        messages = [
+            {
+                "role": "system",
+                "content": system
+                + "\nJSON schema:\n"
+                + json.dumps(json_schema, ensure_ascii=False),
+            },
+            {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+        ]
+        for attempt in range(2):
+            message = self.chat(messages, deadline, model=model, response_schema=schema)
+            try:
+                return schema.model_validate(parse_json_content(message.get("content")))
+            except ValidationError as error:
+                problems = [
+                    {
+                        "field": ".".join(
+                            str(part) if part in field_names else "<unknown>"
+                            for part in item["loc"]
+                        ),
+                        "type": item["type"],
+                    }
+                    for item in error.errors(include_input=False, include_url=False)[:10]
+                ]
+                failure = AgentError("INVALID_AGENT_RESPONSE", "Модель нарушила схему результата.")
+            except AgentError as error:
+                if error.code != "INVALID_AGENT_RESPONSE":
+                    raise
+                problems = [{"field": "<response>", "type": "invalid_json"}]
+                failure = error
+            logger.warning(
+                "Structured response invalid schema=%s attempt=%d problems=%s",
+                schema.__name__,
+                attempt + 1,
+                json.dumps(problems, ensure_ascii=False),
+            )
+            if attempt == 1:
+                raise failure
+            # Only extraction/generation is retried. This method performs no tool writes.
+            deadline.remaining()
+            messages.append(
                 {
-                    "role": "system",
-                    "content": system
-                    + "\nJSON schema:\n"
-                    + json.dumps(schema.model_json_schema(), ensure_ascii=False),
-                },
-                {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-            ],
-            deadline,
-            model=model,
-            response_schema=schema,
-        )
-        try:
-            return schema.model_validate(parse_json_content(message.get("content")))
-        except ValidationError as error:
-            raise AgentError(
-                "INVALID_AGENT_RESPONSE", "Модель нарушила схему результата."
-            ) from error
+                    "role": "user",
+                    "content": "Верни исправленный JSON для исходного запроса по той же схеме. "
+                    "Не добавляй лишние поля. Не используй null вместо строки, числа, boolean "
+                    "или объекта, если схема не разрешает null. Для неизвестных строковых "
+                    "полей используй значение по умолчанию из схемы; факты не придумывай. "
+                    "Ошибки предыдущего результата: " + json.dumps(problems, ensure_ascii=False),
+                }
+            )
+        raise AssertionError("Unreachable")
