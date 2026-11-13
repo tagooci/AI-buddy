@@ -38,10 +38,12 @@ class AgentSource(BaseModel):
 
 
 class AgentAnswer(BaseModel):
-    """Successful agent result, including clarification or insufficient context."""
+    """Successful document or conversation result, including clarification or insufficient context."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
     content: str
     status: Literal["answered", "needs_clarification", "insufficient_context"]
     sources: list[AgentSource]
+    # Set by trusted graph code, never by the model; not exposed in the HTTP response.
+    basis: Literal["documents", "conversation", "tools"] = "documents"

@@ -14,14 +14,14 @@ def processing_cutoff() -> datetime:
 
 
 def processing_expired(attempt: MessageRequest) -> bool:
-    return attempt.created_at <= processing_cutoff()
+    return attempt.updated_at <= processing_cutoff()
 
 
 def mark_interrupted(attempt: MessageRequest) -> None:
-    attempt.state = "failed"
+    attempt.state = "paused"
     attempt.error_code = "PROCESSING_INTERRUPTED"
-    if attempt.user_message.status == "processing":
-        attempt.user_message.status = "failed"
+    if attempt.user_message.status in {"processing", "stopping"}:
+        attempt.user_message.status = "paused"
 
 
 def interrupted_error(message_id: UUID) -> ApiError:
@@ -52,8 +52,8 @@ def recover_expired_requests(user_id: UUID) -> int:
                 select(MessageRequest)
                 .where(
                     MessageRequest.user_id == user_id,
-                    MessageRequest.state == "processing",
-                    MessageRequest.created_at <= processing_cutoff(),
+                    MessageRequest.state.in_(["processing", "stopping"]),
+                    MessageRequest.updated_at <= processing_cutoff(),
                 )
                 .with_for_update(skip_locked=True)
             )

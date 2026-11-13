@@ -14,7 +14,7 @@ paths:
         Возвращает страницу сообщений от старых к новым. Без before возвращает
         последние сообщения. Курсор учитывает время и ID сообщения.
         Размер страницы не определяет срок хранения истории. Перед чтением
-        просроченные попытки текущего пользователя переводятся в failed.
+        просроченные попытки текущего пользователя переводятся в paused для продолжения.
       parameters:
         - name: limit
           in: query
@@ -80,16 +80,12 @@ paths:
       operationId: createMessage
       summary: Сохранить вопрос и получить ответ
       description: |
-        Синхронная обработка без streaming. Сейчас используется явная заглушка
-        бэкенда без вызова агента, LLM и поиска. Ответ заглушки имеет статус
-        insufficient_context и пустой список источников. Бэкенд принимает
-        AgentAnswer со статусом и снимками источников. Некорректный ответ
-        отклоняется с 502 INVALID_AGENT_RESPONSE; вопрос получает failed.
-        Просроченные попытки восстанавливаются перед обработкой запроса.
-        Срок задаёт PROCESSING_TIMEOUT_SECONDS (по умолчанию 120 секунд).
-        Ожидание ответа ограничено этим сроком: 504 AGENT_TIMEOUT, retryable=true.
-        Вопрос и попытка получают failed. Поздний ответ не сохраняется.
-        При заполнении четырёх мест обработчика: 503 MODEL_UNAVAILABLE, retryable=true.
+        Фоновая обработка через LangGraph с PostgreSQL checkpointer.
+        Возвращает 202 с сохранённым вопросом; результат читается через GET по ID.
+        Незавершённый вопрос не блокирует новые вопросы. Состояния остановки:
+        processing → stopping → paused; resume продолжает тот же граф.
+        Остановка применяется после текущего шага. При заполнении обработчика
+        вопрос остаётся paused и может быть продолжен вручную.
         Максимальный размер тела запроса — 65536 байт.
         user_id задаёт сервер, в теле запроса его передавать нельзя.
         Текст сохраняется без обрезания пробелов. Сетевой повтор должен содержать
@@ -104,8 +100,8 @@ paths:
               text: Как устроено code review?
               client_request_id: 550e8400-e29b-41d4-a716-446655440000
       responses:
-        '201':
-          description: Вопрос и ответ сохранены.
+        '202':
+          description: Вопрос сохранён, фоновая обработка принята.
           content:
             application/json:
               schema:
@@ -174,11 +170,12 @@ paths:
         Новая попытка получает новый client_request_id; сетевой повтор использует
         тот же UUID и возвращает её сохранённый результат без новой обработки.
         UUID нельзя переносить между вопросами или между отправкой и retry.
-        Пока идёт обработка, повтор или новый вопрос получает REQUEST_IN_PROGRESS.
+        Новый вопрос выполняется независимо; повтор того же запроса возвращает его состояние.
         Успешный ответ, включая insufficient_context, повторять нельзя.
-        Ожидание ограничено PROCESSING_TIMEOUT_SECONDS: 504 AGENT_TIMEOUT.
-        При заполнении обработчика: 503 MODEL_UNAVAILABLE. Обе ошибки retryable=true.
-        Максимальный размер тела запроса — 65536 байт. Используется заглушка бэкенда.
+        Новая попытка запускается в фоне с новым checkpoint thread_id.
+        Для продолжения остановленной попытки используется resume, а не retry.
+        При заполнении обработчика вопрос сохраняется в paused.
+        Максимальный размер тела запроса — 65536 байт.
       parameters:
         - name: message_id
           in: path
@@ -196,8 +193,8 @@ paths:
             example:
               client_request_id: 6ba7b810-9dad-41d1-80b4-00c04fd430c8
       responses:
-        '200':
-          description: Сохранён результат новой попытки либо возвращён результат сетевого повтора.
+        '202':
+          description: Новая попытка принята для фоновой обработки.
           content:
             application/json:
               schema:
@@ -256,6 +253,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/messages/{message_id}:
+    get:
+      operationId: getMessageStatus
+      summary: Получить состояние вопроса и ответ, если он готов
+      parameters:
+        - name: message_id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Вопрос и необязательный ответ.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MessagePair'}
+        '404':
+          description: Сообщение отсутствует или принадлежит другому пользователю.
+  /api/messages/{message_id}/{action}:
+    post:
+      operationId: controlMessageRun
+      summary: Остановить или продолжить обработку вопроса
+      parameters:
+        - name: message_id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+        - name: action
+          in: path
+          required: true
+          schema: {type: string, enum: [stop, resume]}
+      responses:
+        '202':
+          description: Текущее состояние; повтор действия не запускает второй граф.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MessagePair'}
+        '404':
+          description: Сообщение отсутствует или принадлежит другому пользователю.
+
 components:
   schemas:
     RetryMessageRequest:
@@ -282,7 +318,7 @@ components:
           format: uuid
     MessagePair:
       type: object
-      required: [user_message, assistant_message]
+      required: [user_message]
       properties:
         user_message:
           $ref: '#/components/schemas/Message'
@@ -331,7 +367,7 @@ components:
             role:
               const: user
             status:
-              enum: [processing, completed, failed]
+              enum: [processing, stopping, paused, completed, failed]
         - properties:
             role:
               const: assistant

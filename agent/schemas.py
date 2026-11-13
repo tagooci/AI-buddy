@@ -85,7 +85,20 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
+class JiraRequest(StrictModel):
+    action: Literal["my_tasks", "task", "comments", "boards", "board", "board_tasks", "myself"] = (
+        "my_tasks"
+    )
+    issue_key: str = Field(default="", max_length=100)
+    board_id: int | None = Field(default=None, ge=1)
+    include_done: bool = False
+    limit: int = Field(default=20, ge=1, le=50)
+    start_at: int = Field(default=0, ge=0)
+
+
 class PreparedQuery(StrictModel):
+    intent: Literal["documents", "conversation", "team", "jira"] = "documents"
+    jira: JiraRequest = Field(default_factory=JiraRequest)
     query: str = Field(min_length=1, max_length=2000)
     needs_clarification: bool = False
     clarification: str = Field(default="", max_length=1000)

@@ -6,6 +6,7 @@ import base64
 import json
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from math import isfinite
 from typing import Any
@@ -122,8 +123,15 @@ class JiraClient:
     authorization for multiple AI Buddy users belongs to the future caller.
     """
 
-    def __init__(self, config: JiraConfig, *, opener: Any = None) -> None:
+    def __init__(
+        self,
+        config: JiraConfig,
+        *,
+        opener: Any = None,
+        timeout_provider: Callable[[], float] | None = None,
+    ) -> None:
         self.config = config
+        self._timeout_provider = timeout_provider
         self._opener = opener if opener is not None else build_opener(_NoRedirect())
 
     def _request(
@@ -150,7 +158,10 @@ class JiraClient:
             method="POST" if payload is not None else "GET",
         )
         try:
-            with self._opener.open(request, timeout=self.config.request_timeout) as response:
+            timeout = self.config.request_timeout
+            if self._timeout_provider is not None:
+                timeout = min(timeout, self._timeout_provider())
+            with self._opener.open(request, timeout=timeout) as response:
                 raw = response.read(8 * 1024 * 1024 + 1)
                 if len(raw) > 8 * 1024 * 1024:
                     raise JiraError("JIRA_INVALID_RESPONSE", "Ответ Jira слишком большой.")

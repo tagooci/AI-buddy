@@ -30,6 +30,7 @@ export class ChatStore {
   private cursor?: string;
   private initialized = false;
   private locked = false;
+  private submitting = false;
   private active = false;
   private timer?: ReturnType<typeof setTimeout>;
   private readonly api: ChatApi;
@@ -71,7 +72,7 @@ export class ChatStore {
   };
 
   private processing() {
-    return this.view.messages.some(message => message.role === 'user' && message.status === 'processing');
+    return this.view.messages.some(message => message.role === 'user' && ['processing', 'stopping'].includes(message.status));
   }
 
   private schedulePoll() {
@@ -92,6 +93,9 @@ export class ChatStore {
 
   private async loadLatest() {
     this.applyPage(await this.api.history());
+    const watched = this.view.messages.filter(m => m.role === 'user' && ['processing', 'stopping'].includes(m.status));
+    const results = await Promise.all(watched.map(m => this.api.status(m.id)));
+    for (const pair of results) this.applyResult(pair);
   }
 
   private failure(error: unknown) {
@@ -106,7 +110,7 @@ export class ChatStore {
     try {
       await this.loadLatest();
       // Replay the exact saved request after reload or a lost response. The server deduplicates it.
-      if (this.pending && !this.processing()) return await this.executePending();
+      if (this.pending && !this.submitting) return await this.resume();
       this.update({ phase: this.processing() ? 'processing' : 'ready', error: undefined });
       return true;
     } catch (error) {
@@ -135,7 +139,7 @@ export class ChatStore {
   };
 
   send = async (text: string): Promise<boolean> => {
-    if (this.locked || this.pending || this.processing() || !text.trim()) return false;
+    if (this.pending || !text.trim()) return false;
     if ([...text].length > 10_000 || text.includes('\0')) {
       this.update({ error: localError('INVALID_REQUEST', 'Сообщение должно содержать не более 10 000 символов и не содержать нулевых символов.') });
       return false;
@@ -145,19 +149,32 @@ export class ChatStore {
   };
 
   retry = async (messageId: string): Promise<boolean> => {
-    if (this.locked || this.pending || this.processing()) return false;
+    if (this.pending) return false;
     this.savePending({ kind: 'retry', message_id: messageId, client_request_id: crypto.randomUUID() });
     return this.resume();
   };
 
   resume = async (): Promise<boolean> => {
-    if (this.locked || !this.pending) return false;
-    this.locked = true;
+    if (this.submitting || !this.pending) return false;
+    this.submitting = true;
     try { return await this.executePending(); }
     finally {
-      this.locked = false;
+      this.submitting = false;
       this.schedulePoll();
     }
+  };
+
+  private applyResult(pair: Awaited<ReturnType<ChatApi['submit']>>) {
+    this.update({ messages: mergeMessages(this.view.messages,
+      [pair.user_message, ...(pair.assistant_message ? [pair.assistant_message] : [])]) });
+  }
+
+  control = async (id: string, action: 'stop' | 'resume'): Promise<void> => {
+    try {
+      this.applyResult(await this.api.control(id, action));
+      this.update({ phase: this.processing() ? 'processing' : 'ready', error: undefined });
+    } catch (error) { this.update({ error: this.failure(error) }); }
+    finally { this.schedulePoll(); }
   };
 
   private async executePending(): Promise<boolean> {
@@ -166,7 +183,8 @@ export class ChatStore {
     try {
       const pair = await this.api.submit(pending);
       this.savePending();
-      this.update({ messages: mergeMessages(this.view.messages, [pair.user_message, pair.assistant_message]), phase: 'ready', pendingText: undefined,
+      this.applyResult(pair);
+      this.update({ phase: this.processing() ? 'processing' : 'ready', pendingText: undefined,
         sentText: pending.kind === 'send' ? pending.text : this.view.sentText, error: undefined });
       return true;
     } catch (error) {

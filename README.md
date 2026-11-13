@@ -35,3 +35,10 @@ npm --prefix web run dev
 ```
 
 [Открыть чат](http://127.0.0.1:5173)
+
+## Схема агента
+
+[Граф обработки вопросов: RAG, история, команда и Jira](docs/agent-architecture.md).
+Для чтения Jira заполните `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN` в `.env`;
+дополнительные настройки описаны в `.env.example`. После изменения `.env`
+перезапустите backend.

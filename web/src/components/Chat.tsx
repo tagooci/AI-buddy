@@ -1,5 +1,5 @@
-import { ArrowUp, ArrowUpRight, ChevronDown, LoaderCircle, RefreshCw, Sparkles } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ArrowUp, ArrowUpRight, ChevronDown, LoaderCircle, RefreshCw, Sparkles, Square, Play } from 'lucide-react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import type { ChatView, Message, Source } from '../types';
 
@@ -10,6 +10,7 @@ interface ChatProps {
   onRefresh: () => Promise<boolean>;
   onLoadMore: () => Promise<void>;
   onResume: () => Promise<boolean>;
+  onControl: (id: string, action: 'stop' | 'resume') => Promise<void>;
 }
 
 function safeUrl(url: string) {
@@ -54,17 +55,15 @@ function dateLabel(timestamp: string) {
   return date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
 }
 
-export function Chat({ view, onSend, onRetry, onRefresh, onLoadMore, onResume }: ChatProps) {
+export function Chat({ view, onSend, onRetry, onRefresh, onLoadMore, onResume, onControl }: ChatProps) {
   const [draft, setDraft] = useState('');
   const conversation = useRef<HTMLDivElement>(null);
   const prependScroll = useRef<{ height: number; top: number } | undefined>(undefined);
   const followBottom = useRef(true);
   const busy = view.phase !== 'ready';
-  const canSend = Boolean(draft.trim()) && !busy && !view.canResume;
-
-  useEffect(() => {
-    if (view.sentText !== undefined) setDraft(current => current === view.sentText ? '' : current);
-  }, [view.sentText]);
+  const canSend = Boolean(draft.trim()) && !view.pendingText && !view.canResume;
+  const currentRun = [...view.messages].reverse().find(m => m.role === 'user' && ['processing', 'stopping', 'paused'].includes(m.status));
+  const actionLabel = canSend ? 'Отправить сообщение' : currentRun?.status === 'paused' ? 'Продолжить работу агента' : 'Остановить агента';
 
   useLayoutEffect(() => {
     const element = conversation.current;
@@ -80,8 +79,16 @@ export function Chat({ view, onSend, onRetry, onRefresh, onLoadMore, onResume }:
   function submit(event: React.FormEvent) {
     event.preventDefault();
     if (canSend) {
+      if ([...draft].length > 10_000 || draft.includes('\0')) {
+        void onSend(draft);
+        return;
+      }
       followBottom.current = true;
-      void onSend(draft).then(sent => { if (sent) setDraft(''); });
+      const text = draft;
+      setDraft('');
+      void onSend(text);
+    } else if (!draft.trim() && currentRun) {
+      void onControl(currentRun.id, currentRun.status === 'paused' ? 'resume' : 'stop');
     }
   }
 
@@ -118,18 +125,18 @@ export function Chat({ view, onSend, onRetry, onRefresh, onLoadMore, onResume }:
         {view.messages.map((message, index) => <div key={message.id}>
           {(index === 0 || dateLabel(view.messages[index - 1].created_at) !== dateLabel(message.created_at)) &&
             <div className="date-divider">{dateLabel(message.created_at)}</div>}
-          <ChatMessage message={message} onRetry={busy || view.canResume ? undefined : onRetry} />
+          <ChatMessage message={message} onRetry={view.canResume ? undefined : onRetry} />
         </div>)}
       </div>
       {view.pendingText && <article className="message message-user" aria-label="Отправляемый вопрос"><div className="message-body"><p>{view.pendingText}</p></div></article>}
-      {view.phase === 'processing' && <div className="processing" role="status"><span className="typing-dots"><i /><i /><i /></span>Ищу ответ в Playbook…</div>}
+      {view.phase === 'processing' && <div className="processing" role="status"><span className="typing-dots"><i /><i /><i /></span>Готовлю ответ…</div>}
     </div>
 
     {view.error && <div className="error-banner" role="alert">
       <div><p>{view.error.error.message}</p>{view.error.request_id && <small>Код обращения: {view.error.request_id}</small>}</div>
       <div className="error-actions">
-        {view.canResume && <button className="text-button" disabled={busy} onClick={() => {
-          void onResume().then(sent => { if (sent) setDraft(''); });
+        {view.canResume && <button className="text-button" disabled={Boolean(view.pendingText)} onClick={() => {
+          void onResume();
         }}>Повторить отправку</button>}
         <button className="text-button" disabled={view.phase === 'loading'} onClick={() => { void onRefresh(); }}>Обновить историю</button>
       </div>
@@ -138,11 +145,13 @@ export function Chat({ view, onSend, onRetry, onRefresh, onLoadMore, onResume }:
     <form className="composer" onSubmit={submit}>
       <label className="sr-only" htmlFor="message">Сообщение AI Buddy</label>
       <textarea id="message" rows={1} placeholder="Написать AI Buddy" value={draft}
-        onChange={event => setDraft(event.target.value)} disabled={busy || view.canResume}
+        onChange={event => setDraft(event.target.value)}
         onKeyDown={event => {
           if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); submit(event); }
         }} />
-      <button className="send" type="submit" disabled={!canSend} aria-label="Отправить сообщение"><ArrowUp size={23} /></button>
+      <button className="send" type="submit" disabled={!canSend && (Boolean(draft.trim()) || !currentRun || currentRun.status === 'stopping')} aria-label={actionLabel} title={actionLabel}>
+        {canSend || !currentRun ? <ArrowUp size={23} /> : currentRun.status === 'paused' ? <Play size={22} /> : <Square size={20} />}
+      </button>
     </form>
   </main>;
 }

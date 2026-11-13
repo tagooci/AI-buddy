@@ -1,5 +1,7 @@
 """Bounded conversation context and optional standalone-question rewriting."""
 
+import re
+
 from agent.clients.llm import LLMClient
 from agent.config import AgentConfig
 from agent.prompts import QUERY_PROMPT
@@ -39,6 +41,25 @@ def prepare(
     except UnicodeError as error:
         raise AgentError("INVALID_REQUEST", "Некорректная кодировка вопроса.") from error
     question = question.strip()
+    # Common recall requests have an unambiguous route even with rewriting disabled.
+    if re.fullmatch(
+        r"(?:что я (?:спрашивал[аи]?|писал[аи]?)(?: (?:ранее|раньше|до этого))?"
+        r"|о ч[её]м мы (?:говорили|общались|переписывались)"
+        r"|что мы обсуждали)(?:[?!.]*)",
+        question.casefold(),
+    ):
+        return PreparedQuery(query=question[:2000], intent="conversation")
+    if re.fullmatch(
+        r"(?:какая у меня команда|кто (?:в моей команде|мой наставник|мой тимлид))[/?.!]*",
+        question.casefold(),
+    ):
+        return PreparedQuery(query=question[:2000], intent="team")
+    if re.fullmatch(
+        r"(?:какие (?:у меня задачи|задачи у меня)(?: в (?:jira|jiro|джире))?"
+        r"|мои задачи(?: в (?:jira|jiro|джире))?)[?.!]*",
+        question.casefold(),
+    ):
+        return PreparedQuery(query=question[:2000], intent="jira")
     if not config.query_rewrite_enabled:
         return PreparedQuery(query=question[:2000])
     result = llm.structured(

@@ -41,6 +41,17 @@ class AnswerExecutor:
             future.cancel()
             raise AnswerTimeoutError("Answer wait time exceeded.") from error
 
+    def submit(self, callback: Callable[[], object]) -> bool:
+        if not self._slots.acquire(blocking=False):
+            return False
+        try:
+            future = self._pool.submit(Context().run, callback)
+        except BaseException:
+            self._slots.release()
+            raise
+        future.add_done_callback(lambda _: self._slots.release())
+        return True
+
     def shutdown(self) -> None:
         self._pool.shutdown(wait=False, cancel_futures=True)
 

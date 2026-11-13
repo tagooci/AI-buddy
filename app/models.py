@@ -68,7 +68,7 @@ class Message(db.Model):
     __tablename__ = "messages"
     __table_args__ = (
         CheckConstraint(
-            "(role = 'user' AND status IN ('processing', 'completed', 'failed')) OR "
+            "(role = 'user' AND status IN ('processing', 'paused', 'stopping', 'completed', 'failed')) OR "
             "(role = 'assistant' AND status IN "
             "('answered', 'needs_clarification', 'insufficient_context'))",
             name="ck_messages_role_status",
@@ -116,12 +116,12 @@ class MessageRequest(db.Model):
     __tablename__ = "message_requests"
     __table_args__ = (
         UniqueConstraint("user_id", "client_request_id", name="uq_requests_user_client_request"),
-        CheckConstraint("state IN ('processing', 'completed', 'failed')", name="ck_requests_state"),
+        CheckConstraint("state IN ('processing', 'paused', 'stopping', 'completed', 'failed')", name="ck_requests_state"),
         Index(
-            "uq_requests_one_processing_per_user",
-            "user_id",
+            "uq_requests_one_active_per_message",
+            "user_message_id",
             unique=True,
-            postgresql_where=text("state = 'processing'"),
+            postgresql_where=text("state IN ('processing', 'stopping', 'paused')"),
         ),
     )
 

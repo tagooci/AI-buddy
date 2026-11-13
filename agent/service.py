@@ -1,20 +1,18 @@
-"""Plain Python RAG pipeline; no Flask application context or LangGraph runtime."""
+"""Public RAG adapter and validation of model-generated source references."""
 
 from __future__ import annotations
 
-import json
-import logging
 import re
-from time import monotonic
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from pydantic import ValidationError
 
 from agent.clients.embeddings import EmbeddingClient
-from agent.clients.llm import LLMClient, parse_json_content
+from agent.clients.llm import LLMClient
 from agent.config import AgentConfig, connection_factory
-from agent.prompts import ANSWER_PROMPT
 from agent.schemas import (
     AgentAnswer,
     AgentError,
@@ -24,15 +22,6 @@ from agent.schemas import (
     GenerationResult,
     HistoryMessage,
 )
-from agent.search.context import build_context
-from agent.search.fusion import fuse
-from agent.search.lexical import search as lexical_search
-from agent.search.query import prepare, select_history
-from agent.search.rerank import rerank
-from agent.search.semantic import ensure_index
-from agent.search.semantic import search as semantic_search
-
-logger = logging.getLogger(__name__)
 
 
 class Agent:
@@ -43,7 +32,13 @@ class Agent:
         connect: ConnectionFactory | None = None,
         llm: LLMClient | None = None,
         embeddings: EmbeddingClient | None = None,
+        user_id: UUID | None = None,
+        team_session_factory: Callable | None = None,
+        jira_factory: Callable | None = None,
     ) -> None:
+        self.user_id = user_id
+        self.team_session_factory = team_session_factory
+        self.jira_factory = jira_factory
         self.config = config
         self.connect = connect or connection_factory(config)
         self.llm = llm or LLMClient(config)
@@ -54,67 +49,14 @@ class Agent:
         question: str,
         history: list[HistoryMessage],
     ) -> AgentAnswer:
-        started = monotonic()
-        deadline = Deadline.after(self.config.answer_timeout)
-        history = select_history(history, self.config)
-        prepared = prepare(question, history, self.llm, self.config, deadline)
-        if prepared.needs_clarification:
-            return AgentAnswer(
-                content=prepared.clarification, status="needs_clarification", sources=[]
-            )
-        ensure_index(self.connect, self.config, deadline)
-        # Retain the original question; a rewriting mistake must not erase exact terms.
-        queries = list(dict.fromkeys([question.strip()[:2000], prepared.query.strip()]))[
-            : self.config.max_search_queries
-        ]
-        rankings = []
-        vectors = self.embeddings.embed(queries, deadline)
-        for query, vector in zip(queries, vectors, strict=True):
-            rankings.append(lexical_search(query, self.connect, self.config, deadline))
-            rankings.append(semantic_search(vector, self.connect, self.config, deadline))
-        candidates = fuse(rankings, k=self.config.rrf_k, limit=self.config.rerank_limit)
-        retrieval_finished = monotonic()
-        selected = rerank(prepared.query, candidates, self.config, deadline)
-        rerank_finished = monotonic()
-        records, source_map = build_context(selected, self.connect, self.config, deadline)
-        if not records:
-            return AgentAnswer(
-                content="В доступных материалах не найдено достаточно "
-                "информации для ответа. Уточните вопрос или обратитесь к наставнику.",
-                status="insufficient_context",
-                sources=[],
-            )
-        messages: list[dict[str, Any]] = [
-            {
-                "role": "system",
-                "content": ANSWER_PROMPT
-                + "\nJSON schema:\n"
-                + json.dumps(GenerationResult.model_json_schema(), ensure_ascii=False),
-            },
-            *[item.model_dump() for item in history],
-            {
-                "role": "user",
-                "content": json.dumps(
-                    {"question": question, "SOURCES": records},
-                    ensure_ascii=False,
-                ),
-            },
-        ]
-        message = self.llm.chat(messages, deadline, response_schema=GenerationResult)
-        raw = parse_json_content(message.get("content"))
-        answer = self._validate(raw, source_map)
-        deadline.remaining()
-        logger.info(
-            "agent completed status=%s candidates=%d sources=%d "
-            "retrieval_ms=%.0f rerank_ms=%.0f total_ms=%.0f",
-            answer.status,
-            len(candidates),
-            len(answer.sources),
-            (retrieval_finished - started) * 1000,
-            (rerank_finished - retrieval_finished) * 1000,
-            (monotonic() - started) * 1000,
-        )
-        return answer
+        from uuid import uuid4
+
+        from langgraph.checkpoint.memory import InMemorySaver
+
+        from agent.graph import build_graph, drive_graph
+
+        graph = build_graph(self, InMemorySaver(), Deadline.after(self.config.answer_timeout))
+        return drive_graph(graph, str(uuid4()), question, history)
 
     @staticmethod
     def _validate(raw: dict[str, Any], source_map: dict[str, AgentSource]) -> AgentAnswer:

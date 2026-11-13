@@ -18,7 +18,9 @@ def validate_answer(raw: object) -> AgentAnswer:
         answer = AgentAnswer.model_validate(raw)
         if not answer.content.strip():
             raise ValueError("Answer content must not be blank.")
-        if answer.status == "answered" and not answer.sources:
+        if answer.basis == "conversation" and answer.sources:
+            raise ValueError("A conversation answer must not cite documents.")
+        if answer.status == "answered" and answer.basis == "documents" and not answer.sources:
             raise ValueError("An answered question must include sources.")
 
         texts = [answer.content]

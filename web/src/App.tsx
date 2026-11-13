@@ -23,5 +23,5 @@ export function App() {
   }, [store]);
 
   return <div className="app-shell"><Sidebar /><Chat view={view} onSend={store.send}
-    onRetry={store.retry} onRefresh={store.refresh} onLoadMore={store.loadMore} onResume={store.resume} /></div>;
+    onControl={store.control} onRetry={store.retry} onRefresh={store.refresh} onLoadMore={store.loadMore} onResume={store.resume} /></div>;
 }

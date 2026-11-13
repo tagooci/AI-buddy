@@ -6,7 +6,7 @@ function object(value: unknown): value is Record<string, unknown> {
 
 function message(value: unknown): value is Message {
   if (!object(value)) return false;
-  const statuses = value.role === 'user' ? ['processing', 'completed', 'failed']
+  const statuses = value.role === 'user' ? ['processing', 'stopping', 'paused', 'completed', 'failed']
     : value.role === 'assistant' ? ['answered', 'needs_clarification', 'insufficient_context'] : [];
   return typeof value.id === 'string' && typeof value.content === 'string'
     && typeof value.created_at === 'string' && Number.isFinite(Date.parse(value.created_at))
@@ -24,8 +24,7 @@ function history(value: unknown): value is HistoryPage {
 
 function pair(value: unknown): value is MessagePair {
   return object(value) && message(value.user_message) && value.user_message.role === 'user'
-    && value.user_message.status === 'completed'
-    && message(value.assistant_message) && value.assistant_message.role === 'assistant';
+    && (value.assistant_message === undefined || (message(value.assistant_message) && value.assistant_message.role === 'assistant'));
 }
 
 function chatError(value: unknown): value is ChatError {
@@ -82,6 +81,8 @@ async function request<T>(url: string, validate: (value: unknown) => value is T,
 }
 
 export const chatApi = {
+  control: (id: string, action: 'stop' | 'resume') => request(`/api/messages/${encodeURIComponent(id)}/${action}`, pair, {}),
+  status: (id: string) => request(`/api/messages/${encodeURIComponent(id)}`, pair),
   history: (before?: string) => request(`/api/messages?${new URLSearchParams({ limit: '20', ...(before ? { before } : {}) })}`, history),
   submit: (pending: PendingRequest) => pending.kind === 'send'
     ? request('/api/messages', pair, { text: pending.text, client_request_id: pending.client_request_id })

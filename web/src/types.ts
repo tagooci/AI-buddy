@@ -13,7 +13,7 @@ interface MessageBase {
 }
 
 export type Message = MessageBase & (
-  | { role: 'user'; status: 'processing' | 'completed' | 'failed' }
+  | { role: 'user'; status: 'processing' | 'stopping' | 'paused' | 'completed' | 'failed' }
   | { role: 'assistant'; status: 'answered' | 'needs_clarification' | 'insufficient_context' }
 );
 
@@ -25,7 +25,7 @@ export interface HistoryPage {
 
 export interface MessagePair {
   user_message: Message & { role: 'user' };
-  assistant_message: Message & { role: 'assistant' };
+  assistant_message?: Message & { role: 'assistant' };
 }
 
 export type PendingRequest = { client_request_id: string } & (

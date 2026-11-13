@@ -9,6 +9,8 @@ description = "AI-buddy backend for intern onboarding"
 requires-python = ">=3.12"
 dependencies = [
     "Flask>=3.1,<4",
+    "langgraph>=1,<2",
+    "langgraph-checkpoint-postgres>=3,<4",
     "Flask-SQLAlchemy>=3.1,<4",
     "Flask-Migrate>=4,<5",
     "SQLAlchemy>=2.0,<3",

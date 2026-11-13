@@ -1,15 +1,13 @@
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import partial
 from hashlib import sha256
 from typing import Any
 from uuid import UUID
 
 from flask import current_app, g
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError, InterfaceError, OperationalError, SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from agent import answer as get_agent_answer
 from app.errors import ApiError
 from app.extensions import db
 from app.models import Message, MessageRequest, MessageSource
@@ -19,14 +17,24 @@ from app.recovery import (
     recover_expired_requests,
     timeout_error,
 )
-from app.services.answers import InvalidAnswerError, validate_answer
-from app.services.context import get_answer_context
-from app.services.execution import AnswerBusyError, AnswerTimeoutError
 from app.services.messages import serialize_message
-from contracts.agent import AgentAnswer, AgentError
+from contracts.agent import AgentAnswer
 
 AGENT_ERROR_STATUSES = {
     "INVALID_REQUEST": 400,
+    "USER_CONTEXT_REQUIRED": 403,
+    "TEAM_NOT_READY": 503,
+    "TEAM_UNAVAILABLE": 503,
+    "JIRA_FORBIDDEN": 403,
+    "JIRA_CONFIGURATION_ERROR": 503,
+    "JIRA_UNAVAILABLE": 503,
+    "JIRA_UNAUTHORIZED": 503,
+    "JIRA_TIMEOUT": 504,
+    "JIRA_NOT_FOUND": 404,
+    "JIRA_RATE_LIMITED": 429,
+    "JIRA_INVALID_REQUEST": 400,
+    "JIRA_INVALID_RESPONSE": 502,
+    "TOOL_RESULT_TOO_LARGE": 422,
     "AGENT_CONFIGURATION_ERROR": 500,
     "DATABASE_UNAVAILABLE": 503,
     "SEARCH_NOT_READY": 503,
@@ -48,8 +56,8 @@ def _replay(attempt: MessageRequest, payload_hash: str) -> dict[str, Any]:
         raise ApiError(
             "IDEMPOTENCY_CONFLICT", "Этот client_request_id использован для другого запроса.", 409
         )
-    if attempt.state == "processing":
-        raise ApiError("REQUEST_IN_PROGRESS", "Вопрос ещё обрабатывается.", 409)
+    if attempt.state in {"processing", "stopping", "paused"}:
+        return {"user_message": serialize_message(attempt.user_message)}
     if attempt.state == "failed":
         if attempt.error_code == "PROCESSING_INTERRUPTED":
             raise interrupted_error(attempt.user_message_id)
@@ -91,14 +99,6 @@ def _reserve(
         if existing is not None:
             return _replay(existing, payload_hash)
 
-        processing = db.session.scalar(
-            select(MessageRequest.id)
-            .where(MessageRequest.user_id == user_id, MessageRequest.state == "processing")
-            .limit(1)
-        )
-        if processing is not None:
-            raise ApiError("REQUEST_IN_PROGRESS", "Предыдущий вопрос ещё обрабатывается.", 409)
-
         message = Message(user_id=user_id, role="user", content=question, status="processing")
         attempt = MessageRequest(
             user_id=user_id,
@@ -120,6 +120,10 @@ def _finish(pending: PendingMessage, result: AgentAnswer) -> dict[str, Any]:
         attempt = db.session.get(MessageRequest, pending.attempt_id, with_for_update=True)
         if attempt is None:
             raise ApiError("REQUEST_IN_PROGRESS", "Состояние обработки изменилось.", 409)
+        if attempt.state == "stopping":
+            attempt.state = "paused"
+            attempt.user_message.status = "paused"
+            return {"user_message": serialize_message(attempt.user_message)}
         if attempt.state == "processing" and processing_expired(attempt):
             attempt.state = "failed"
             attempt.error_code = "AGENT_TIMEOUT"
@@ -167,10 +171,15 @@ def _mark_failed(pending: PendingMessage, code: str) -> str:
                 attempt.state = "failed"
                 attempt.error_code = code
                 attempt.user_message.status = "failed"
+            elif attempt is not None and attempt.state == "stopping":
+                attempt.state = "paused"
+                attempt.user_message.status = "paused"
             elif attempt is not None and attempt.state == "failed":
                 saved_code = attempt.error_code or code
     except SQLAlchemyError:
-        current_app.logger.exception("Could not save failure; request_id=%s", g.request_id)
+        current_app.logger.exception(
+            "Could not save failure; request_id=%s", getattr(g, "request_id", "background")
+        )
     return saved_code
 
 
@@ -201,19 +210,6 @@ def _reserve_retry(
                     user_message_id=message_id,
                 )
             return _replay(existing, payload_hash)
-
-        processing = db.session.scalar(
-            select(MessageRequest.id)
-            .where(MessageRequest.user_id == user_id, MessageRequest.state == "processing")
-            .limit(1)
-        )
-        if processing is not None:
-            raise ApiError(
-                "REQUEST_IN_PROGRESS",
-                "Вопрос пользователя ещё обрабатывается.",
-                409,
-                user_message_id=message_id,
-            )
 
         failed_attempt = db.session.scalar(
             select(MessageRequest.id)
@@ -258,80 +254,19 @@ def _reserve_with_conflict_retry(
         constraint = getattr(getattr(error.orig, "diag", None), "constraint_name", None)
         if constraint not in {
             "uq_requests_user_client_request",
-            "uq_requests_one_processing_per_user",
+            "uq_requests_one_active_per_message",
         }:
             raise
         return reserve()
 
 
-def _process(result: PendingMessage, status_code: int) -> tuple[dict[str, Any], int]:
-    # The question and attempt are committed before calling the agent.
-    # No database transaction is held while obtaining the answer.
-    try:
-        question, history = get_answer_context(result.message_id)
-        raw_answer = current_app.extensions["answer_executor"].run(
-            partial(get_agent_answer, question, history),
-            timeout=current_app.config["PROCESSING_TIMEOUT_SECONDS"],
-        )
-        answer = validate_answer(raw_answer)
-        return _finish(result, answer), status_code
-    except ApiError:
-        raise
-    except AgentError as error:
-        saved_code = _mark_failed(result, error.code)
-        if saved_code == "PROCESSING_INTERRUPTED":
-            raise interrupted_error(result.message_id) from error
-        if saved_code == "AGENT_TIMEOUT":
-            raise timeout_error(result.message_id) from error
-        current_app.logger.warning("Agent failed code=%s; request_id=%s", error.code, g.request_id)
-        message = (
-            "Агент не настроен. Проверьте конфигурацию сервера."
-            if error.code == "AGENT_CONFIGURATION_ERROR"
-            else error.message
-        )
-        raise ApiError(
-            error.code,
-            message,
-            AGENT_ERROR_STATUSES.get(error.code, 500),
-            error.retryable,
-            result.message_id,
-        ) from error
-    except InvalidAnswerError as error:
-        _mark_failed(result, "INVALID_AGENT_RESPONSE")
-        current_app.logger.warning("Invalid answer format; request_id=%s", g.request_id)
-        raise ApiError(
-            "INVALID_AGENT_RESPONSE",
-            "Получен некорректный ответ обработчика.",
-            502,
-            True,
-            result.message_id,
-        ) from error
-    except AnswerTimeoutError as error:
-        saved_code = _mark_failed(result, "AGENT_TIMEOUT")
-        if saved_code == "PROCESSING_INTERRUPTED":
-            raise interrupted_error(result.message_id) from error
-        raise timeout_error(result.message_id) from error
-    except AnswerBusyError as error:
-        _mark_failed(result, "MODEL_UNAVAILABLE")
-        raise ApiError(
-            "MODEL_UNAVAILABLE",
-            "Обработчик ответов временно занят. Повторите позже.",
-            503,
-            True,
-            result.message_id,
-        ) from error
-    except (OperationalError, InterfaceError) as error:
-        _mark_failed(result, "DATABASE_UNAVAILABLE")
-        current_app.logger.exception("Could not save answer; request_id=%s", g.request_id)
-        raise ApiError(
-            "DATABASE_UNAVAILABLE", "База данных временно недоступна.", 503, True, result.message_id
-        ) from error
-    except Exception as error:
-        _mark_failed(result, "INTERNAL_ERROR")
-        current_app.logger.exception("Message processing failed; request_id=%s", g.request_id)
-        raise ApiError(
-            "INTERNAL_ERROR", "Не удалось обработать вопрос.", 500, False, result.message_id
-        ) from error
+def _process(result: PendingMessage) -> tuple[dict[str, Any], int]:
+    from app.services.runs import enqueue
+
+    enqueue(result)
+    with db.session.begin():
+        message = db.session.get(Message, result.message_id)
+        return {"user_message": serialize_message(message)}, 202
 
 
 def create_message(
@@ -344,7 +279,7 @@ def create_message(
     )
     if isinstance(result, dict):
         return result, 200
-    return _process(result, 201)
+    return _process(result)
 
 
 def retry_message(
@@ -359,4 +294,4 @@ def retry_message(
     )
     if isinstance(result, dict):
         return result, 200
-    return _process(result, 200)
+    return _process(result)
