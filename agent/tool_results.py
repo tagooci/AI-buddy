@@ -42,8 +42,6 @@ def read_team(agent, deadline):
 def missing_jira_argument(request: JiraRequest) -> str | None:
     if request.action in {"task", "comments"} and not request.issue_key.strip():
         return "Укажите ключ задачи Jira, например PROJECT-123."
-    if request.action in {"board", "board_tasks"} and request.board_id is None:
-        return "Укажите числовой ID доски Jira."
     return None
 
 
@@ -56,6 +54,14 @@ def read_jira(agent, request: JiraRequest, deadline):
         tools = agent.jira_factory(deadline)
         deadline.remaining()
         action = request.action
+        if action in {"board", "board_tasks"} and request.board_id is None:
+            boards = tools.list_boards(name=request.board_name or None, limit=50)
+            if len(boards.items) == 1 and not boards.has_more:
+                request = request.model_copy(update={"board_id": boards.items[0].id})
+            else:
+                return [
+                    {"id": "J1", "kind": "board_choices", "data": boards.model_dump(mode="json")}
+                ]
         if action == "my_tasks":
             result = tools.get_my_tasks(
                 include_done=request.include_done, board_id=request.board_id, limit=request.limit
@@ -78,6 +84,34 @@ def read_jira(agent, request: JiraRequest, deadline):
     except JiraError as error:
         raise AgentError(error.code, error.message, retryable=error.retryable) from error
     data = result.model_dump(mode="json")
+    if action in {"my_tasks", "board_tasks"}:
+        tokens = set()
+        for _ in range(4):
+            token = data.get("next_page_token")
+            if not data.get("has_more") or not token or token in tokens:
+                break
+            tokens.add(token)
+            deadline.remaining()
+            try:
+                page = (
+                    tools.get_my_tasks(
+                        include_done=request.include_done,
+                        board_id=request.board_id,
+                        limit=request.limit,
+                        next_page_token=token,
+                    )
+                    if action == "my_tasks"
+                    else tools.get_board_tasks(
+                        request.board_id, limit=request.limit, next_page_token=token
+                    )
+                ).model_dump(mode="json")
+            except JiraError as error:
+                raise AgentError(error.code, error.message, retryable=error.retryable) from error
+            merged = [*data["items"], *page["items"]]
+            if len(json.dumps(merged, ensure_ascii=False)) > agent.config.context_max_chars - 1000:
+                break
+            data = {**page, "items": merged}
+
     # All tool output is bounded before being sent to the model. Never silently truncate a page.
     encoded = json.dumps(data, ensure_ascii=False)
     if len(encoded) > agent.config.context_max_chars:

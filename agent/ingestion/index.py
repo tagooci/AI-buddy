@@ -6,7 +6,7 @@ import argparse
 import logging
 from collections import defaultdict
 
-from sqlalchemy import func, insert, literal_column, select
+from sqlalchemy import delete, func, insert, literal_column, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 
@@ -68,15 +68,19 @@ def index_documents(
                     )
                 )
             )
-            existing = set(
+            existing = dict(
                 conn.execute(
-                    select(Document.path).where(Document.path.in_([d.path for d in documents]))
-                ).scalars()
+                    select(Document.path, Document.version).where(
+                        Document.path.in_([d.path for d in documents])
+                    )
+                ).all()
             )
     except DBAPIError as error:
         raise _database_error(error) from error
-    pending = [document for document in documents if document.path not in existing]
-    result["skipped_documents"] = len(existing)
+    pending = [
+        document for document in documents if existing.get(document.path) != document.version
+    ]
+    result["skipped_documents"] = len(documents) - len(pending)
     if not pending:
         return result
     by_id = {document_id(document): document for document in pending}
@@ -110,8 +114,32 @@ def index_documents(
                     )
                 )
             )
-            for uid, document in by_id.items():
+            for uid, document in sorted(by_id.items(), key=lambda item: str(item[0])):
                 deadline.remaining()
+                conn.execute(
+                    select(
+                        func.pg_advisory_xact_lock(
+                            int.from_bytes(uid.bytes[:8], "big", signed=True)
+                        )
+                    )
+                )
+                current = conn.execute(
+                    select(Document.id, Document.version).where(Document.path == document.path)
+                ).first()
+                if current and current.version == document.version:
+                    result["skipped_documents"] += 1
+                    continue
+                if current:
+                    # Embeddings were computed against this version snapshot. Never overwrite a newer concurrent update.
+                    if current.version != existing.get(document.path):
+                        raise AgentError(
+                            "INDEX_CONFLICT",
+                            "Документ изменён параллельной индексацией. Повторите запуск.",
+                            retryable=True,
+                        )
+                    uid = current.id
+                    conn.execute(delete(Chunk).where(Chunk.document_id == uid))
+                    conn.execute(delete(Document).where(Document.id == uid))
                 statement = (
                     pg_insert(Document)
                     .values(

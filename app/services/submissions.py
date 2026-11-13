@@ -152,6 +152,9 @@ def _finish(pending: PendingMessage, result: AgentAnswer) -> dict[str, Any]:
                 role="assistant",
                 content=result.content,
                 status=result.status,
+                answer_details={"tasks": [t.model_dump() for t in result.task_results]}
+                if result.task_results
+                else None,
                 reply_to_id=question.id,
                 leave_action=(
                     {"kind": "draft_preview", "draft_id": result.leave_draft_id}

@@ -91,6 +91,7 @@ class JiraRequest(StrictModel):
     )
     issue_key: str = Field(default="", max_length=100)
     board_id: int | None = Field(default=None, ge=1)
+    board_name: str = Field(default="", max_length=255)
     include_done: bool = False
     limit: int = Field(default=20, ge=1, le=50)
     start_at: int = Field(default=0, ge=0)
@@ -133,9 +134,17 @@ class LeaveRequest(StrictModel):
     limit: int = Field(default=20, ge=1, le=50)
 
 
-class UnderstoodRequest(StrictModel):
+class RequestTask(StrictModel):
+    response_kind: Literal["facts", "list"] = "facts"
     question: str = Field(min_length=1, max_length=2000)
     required_facts: list[str] = Field(min_length=1, max_length=8)
+
+
+class UnderstoodRequest(StrictModel):
+    response_kind: Literal["facts", "list"] = "facts"
+    question: str = Field(min_length=1, max_length=2000)
+    required_facts: list[str] = Field(min_length=1, max_length=8)
+    tasks: list[RequestTask] = Field(default_factory=list, max_length=6)
     needs_clarification: bool = False
     clarification: str = Field(default="", max_length=1000)
 

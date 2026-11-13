@@ -86,6 +86,7 @@ class Message(db.Model):
     user_id: Mapped[UUID] = mapped_column(Uuid)
     role: Mapped[str] = mapped_column(String(16))
     content: Mapped[str] = mapped_column(Text)
+    answer_details: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     leave_action: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     status: Mapped[str] = mapped_column(String(32))
     reply_to_id: Mapped[UUID | None] = mapped_column(

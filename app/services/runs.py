@@ -54,8 +54,14 @@ def _worker(app, pending):
                     run_user_id = attempt.user_id
                     leave_action = attempt.user_message.leave_action
                 demo_user_id = UUID(app.config["TEST_USER_ID"])
+                from agent.dialogue import load_entities
+
+                dialogue_context = load_entities(
+                    _database_engine(cfg.database_url).begin, run_user_id, pending.message_id
+                )
                 agent = Agent(
                     cfg,
+                    dialogue_context=dialogue_context,
                     user_id=run_user_id,
                     operation_id=pending.message_id,
                     trusted_leave_action=leave_action,

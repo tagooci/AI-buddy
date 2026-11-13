@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class AgentError(RuntimeError):
@@ -37,6 +37,15 @@ class AgentSource(BaseModel):
     quote: str
 
 
+class TaskResult(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    question: str
+    state: Literal["complete", "needs_input", "unavailable", "insufficient"]
+    content: str
+    error_code: str | None = None
+    retryable: bool = False
+
+
 class AgentAnswer(BaseModel):
     """Successful document or conversation result, including clarification or insufficient context."""
 
@@ -50,3 +59,4 @@ class AgentAnswer(BaseModel):
     # Trusted graph metadata; never supplied by answer generation.
     show_leave_drafts: bool = False
     leave_draft_id: str | None = None
+    task_results: list[TaskResult] = Field(default_factory=list)

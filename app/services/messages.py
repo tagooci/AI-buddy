@@ -113,6 +113,9 @@ def serialize_message(message: Message) -> dict[str, Any]:
         ],
         "created_at": message.created_at.astimezone(UTC).isoformat().replace("+00:00", "Z"),
     }
+    if message.answer_details:
+        result["task_results"] = message.answer_details.get("tasks", [])
+        result["partial"] = any(t["state"] != "complete" for t in result["task_results"])
     if confirmation is not None:
         result["confirmation"] = confirmation
     if message.role == "assistant" and (message.leave_action or {}).get("kind") == "draft_list":

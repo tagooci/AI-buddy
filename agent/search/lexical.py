@@ -87,7 +87,7 @@ def search(
         select(*FIELDS, score)
         .join(Document, Document.id == Chunk.document_id)
         .where(
-            Chunk.embedding.is_not(None),
+            Chunk.search_vector.is_not(None),
             Chunk.search_vector.bool_op("@@")(tsquery),
             func.starts_with(Document.url, config.source_url_prefix),
         )

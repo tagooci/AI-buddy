@@ -14,7 +14,7 @@ def select_history(
     for raw in reversed(history[-config.history_limit :]):
         item = HistoryMessage.model_validate(raw)
         if len(item.content) > remaining:
-            break
+            continue
         selected.append(item)
         remaining -= len(item.content)
     return list(reversed(selected))

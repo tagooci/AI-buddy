@@ -38,7 +38,9 @@ class Agent:
         leave_store=None,
         trusted_leave_action: dict | None = None,
         operation_id: UUID | None = None,
+        dialogue_context: dict | None = None,
     ) -> None:
+        self.dialogue_context = dialogue_context or {}
         self.trusted_leave_action = trusted_leave_action
         self.leave_store = leave_store
         self.operation_id = operation_id
