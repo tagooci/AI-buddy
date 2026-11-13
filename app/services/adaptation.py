@@ -31,29 +31,6 @@ def scheduled_stage(start: date, today: date) -> int:
     return max((i for i, day in enumerate(starts) if day <= today), default=0)
 
 
-def advance_stage(
-    profile: AdaptationProfile, tasks: list[AdaptationTask], completed: set[str], today: date
-) -> None:
-    if profile.first_week_reopened and all(
-        task.id in completed for task in tasks if task.stage == 0
-    ):
-        profile.first_week_reopened = False
-    profile.unlocked_stage = max(profile.unlocked_stage, scheduled_stage(profile.started_on, today))
-    while profile.unlocked_stage < len(STAGE_LABELS) - 1:
-        available = [task for task in tasks if task.stage <= profile.unlocked_stage]
-        if not available or any(task.id not in completed for task in available):
-            break
-        # Skip empty stages for roles with fewer checklist items.
-        later = [task.stage for task in tasks if task.stage > profile.unlocked_stage]
-        if not later:
-            break
-        profile.unlocked_stage = min(later)
-
-
-def visible_stage(profile: AdaptationProfile) -> int:
-    return 0 if profile.first_week_reopened else profile.unlocked_stage
-
-
 def _load(user_id: UUID) -> tuple[AdaptationProfile, list[AdaptationTask], dict]:
     start = current_app.config.get("ADAPTATION_START_DATE") or utc_now().date()
     db.session.execute(
@@ -85,7 +62,6 @@ def _load(user_id: UUID) -> tuple[AdaptationProfile, list[AdaptationTask], dict]
             select(AdaptationCompletion).where(AdaptationCompletion.user_id == user_id)
         )
     }
-    advance_stage(profile, tasks, set(completions), utc_now().date())
     return profile, tasks, completions
 
 
@@ -106,15 +82,7 @@ def _serialize(profile: AdaptationProfile, tasks: list[AdaptationTask], completi
             ),
         }
 
-    archive_before = utc_now() - timedelta(days=7)
-    archived = {
-        task_id
-        for task_id, completion in completions.items()
-        if completion.archived_at is not None or completion.completed_at <= archive_before
-    }
-    stage = visible_stage(profile)
-    history = [task for task in tasks if task.id in archived and task.stage <= stage]
-    history.sort(key=lambda task: (completions[task.id].completed_at, task.id), reverse=True)
+    stage = scheduled_stage(profile.started_on, utc_now().date())
     total = len(tasks)
     completed = sum(task.id in completions for task in tasks)
     return {
@@ -127,8 +95,8 @@ def _serialize(profile: AdaptationProfile, tasks: list[AdaptationTask], completi
             "total": total,
             "percent": round(completed * 100 / total),
         },
-        "items": [item(task) for task in tasks if task.stage <= stage and task.id not in archived],
-        "history": [item(task) for task in history],
+        "items": [item(task) for task in tasks],
+        "history": [],
     }
 
 
@@ -143,14 +111,18 @@ def get_checklist(user_id: UUID) -> dict[str, Any]:
         raise
 
 
-def update_checklist(user_id: UUID, task_id: str, completed: bool) -> dict[str, Any]:
+def update_checklist(
+    user_id: UUID, task_id: str, completed: bool, expected_completed: bool | None = None
+) -> dict[str, Any]:
     try:
         profile, tasks, completions = _load(user_id)
         task = next((task for task in tasks if task.id == task_id), None)
         if task is None:
             raise ApiError("CHECKLIST_TASK_NOT_FOUND", "Пункт чек-листа не найден.", 404)
-        if task.stage > visible_stage(profile):
-            raise ApiError("CHECKLIST_TASK_LOCKED", "Этот этап адаптации ещё не открыт.", 409)
+        if expected_completed is not None and (task_id in completions) != expected_completed:
+            raise ApiError(
+                "CHECKLIST_CONFLICT", "Пункт изменён в другой вкладке. Обновите список.", 409
+            )
         if completed and task_id not in completions:
             completion = AdaptationCompletion(
                 user_id=user_id, task_id=task_id, completed_at=utc_now()
@@ -159,9 +131,6 @@ def update_checklist(user_id: UUID, task_id: str, completed: bool) -> dict[str, 
             completions[task_id] = completion
         elif not completed and task_id in completions:
             db.session.delete(completions.pop(task_id))
-            if task.stage == 0:
-                profile.first_week_reopened = True
-        advance_stage(profile, tasks, set(completions), utc_now().date())
         result = _serialize(profile, tasks, completions)
         db.session.commit()
         return result
@@ -183,10 +152,7 @@ def archive_checklist_tasks(user_id: UUID, task_ids: list[str]) -> dict[str, Any
                     "В историю можно перенести только выполненные пункты.",
                     409,
                 )
-        now = utc_now()
-        for task_id in set(task_ids):
-            if completions[task_id].archived_at is None:
-                completions[task_id].archived_at = now
+        # Compatibility endpoint: old clients cannot hide tasks globally.
         result = _serialize(profile, tasks, completions)
         db.session.commit()
         return result

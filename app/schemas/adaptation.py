@@ -5,6 +5,7 @@ class UpdateAdaptationTaskRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     completed: StrictBool
+    expected_completed: StrictBool | None = None
 
 
 class ArchiveAdaptationTasksRequest(BaseModel):

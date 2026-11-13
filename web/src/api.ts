@@ -143,8 +143,8 @@ function adaptation(value: unknown): value is AdaptationChecklist {
 
 export const adaptationApi = {
   get: () => request('/api/adaptation', adaptation),
-  update: (id: string, completed: boolean) => request(
-    `/api/adaptation/tasks/${encodeURIComponent(id)}`, adaptation, { completed }, 'PATCH',
+  update: (id: string, completed: boolean, expectedCompleted?: boolean) => request(
+    `/api/adaptation/tasks/${encodeURIComponent(id)}`, adaptation, { completed, expected_completed: expectedCompleted }, 'PATCH',
   ),
   archive: (taskIds: string[]) => request('/api/adaptation/archive', adaptation, { task_ids: taskIds }, 'POST'),
 };

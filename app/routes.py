@@ -40,7 +40,7 @@ def patch_adaptation_task(task_id: str) -> dict[str, Any]:
         raise ApiError(
             "INVALID_REQUEST", "Ожидается только поле completed со значением true или false."
         ) from error
-    return update_checklist(g.user_id, task_id, payload.completed)
+    return update_checklist(g.user_id, task_id, payload.completed, payload.expected_completed)
 
 
 @api.get("/health")

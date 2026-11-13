@@ -280,3 +280,12 @@ a:hover { text-decoration: underline; }
 .draft-editor-loading > span { display: inline-flex; align-items: center; gap: 8px; color: #81718d; font-size: 13px; line-height: 20px; }
 .draft-editor-loading svg { flex-shrink: 0; color: #965ceb; }
 .draft-editor-loading .text-button { padding: 2px 0; font-size: 12px; }
+
+.checklist-stage { margin-block: 12px; border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+.stage-heading { display: flex; gap: 10px; align-items: center; width: 100%; padding: 16px; background: #f5f4f7; text-align: left; }
+.stage-heading span { flex: 1; font-weight: 600; }
+.stage-heading small { color: var(--muted); }
+.stage-filter, .stage-note { margin: 12px 16px; font-size: 13px; }
+.checklist-stage .checklist-items { border-radius: 0; background: white; }
+.task-error { font-size: 13px; color: #a12424; line-height: 1.5; }
+.checklist-notice { padding: 12px; margin-top: 12px; background: #f0f6ee; border-radius: 10px; font-size: 13px; }
