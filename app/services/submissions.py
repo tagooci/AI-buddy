@@ -1,3 +1,4 @@
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from hashlib import sha256
@@ -87,7 +88,7 @@ def _replay(attempt: MessageRequest, payload_hash: str) -> dict[str, Any]:
 
 
 def _reserve(
-    user_id: UUID, question: str, client_request_id: UUID, payload_hash: str
+    user_id: UUID, question: str, client_request_id: UUID, payload_hash: str, leave_action=None
 ) -> PendingMessage | dict[str, Any]:
     with db.session.begin():
         existing = db.session.scalar(
@@ -99,7 +100,13 @@ def _reserve(
         if existing is not None:
             return _replay(existing, payload_hash)
 
-        message = Message(user_id=user_id, role="user", content=question, status="processing")
+        message = Message(
+            user_id=user_id,
+            role="user",
+            content=question,
+            status="processing",
+            leave_action=leave_action,
+        )
         attempt = MessageRequest(
             user_id=user_id,
             client_request_id=client_request_id,
@@ -146,6 +153,13 @@ def _finish(pending: PendingMessage, result: AgentAnswer) -> dict[str, Any]:
                 content=result.content,
                 status=result.status,
                 reply_to_id=question.id,
+                leave_action=(
+                    {"kind": "draft_preview", "draft_id": result.leave_draft_id}
+                    if result.leave_draft_id
+                    else {"kind": "draft_list"}
+                    if result.show_leave_drafts
+                    else None
+                ),
                 sources=[MessageSource(**source.model_dump()) for source in result.sources],
             )
             question.status = "completed"
@@ -270,12 +284,15 @@ def _process(result: PendingMessage) -> tuple[dict[str, Any], int]:
 
 
 def create_message(
-    user_id: UUID, question: str, client_request_id: UUID
+    user_id: UUID, question: str, client_request_id: UUID, *, leave_action=None
 ) -> tuple[dict[str, Any], int]:
     recover_expired_requests(user_id)
-    payload_hash = sha256(question.encode("utf-8")).hexdigest()
+    hash_text = (
+        question if leave_action is None else json.dumps([question, leave_action], sort_keys=True)
+    )
+    payload_hash = sha256(hash_text.encode("utf-8")).hexdigest()
     result = _reserve_with_conflict_retry(
-        lambda: _reserve(user_id, question, client_request_id, payload_hash)
+        lambda: _reserve(user_id, question, client_request_id, payload_hash, leave_action)
     )
     if isinstance(result, dict):
         return result, 200

@@ -12,6 +12,14 @@ from agent.schemas import (
 
 TOOL_CATALOG = [
     {
+        "name": "manage_leave",
+        "description": "Заявки Jira на отсутствие: формы и их актуальные варианты, сбор полей, "
+        "черновики и продолжение заполнения, поиск и подсчёт заявок с фильтрами, "
+        "статусы, согласования, отказы и восстановление результата отправки. "
+        "Подготовка заявки не отправляет её: отправка требует отдельного подтверждения. "
+        "Общие правила отпусков находятся в документах. Последний вопрос важнее старой темы.",
+    },
+    {
         "name": "get_my_team",
         "description": "Актуальный состав команды текущего пользователя: имена людей, роли, обязанности, "
         "наставничество, контакты. Подтверждает наличие конкретного человека и его роль "
@@ -36,6 +44,7 @@ TOOL_CATALOG = [
 ]
 
 TOOL_INTENTS = {
+    "manage_leave": "leave",
     "get_my_team": "team",
     "read_jira": "jira",
     "search_documents": "documents",
@@ -49,13 +58,17 @@ def require_clarification_text(result):
         raise AgentError("INVALID_AGENT_RESPONSE", "Не сформулирован уточняющий вопрос.")
 
 
-def understand(question, history, llm, config, deadline):
+def understand(question, history, llm, config, deadline, *, runtime=None):
     from agent.search.query import validate_question
 
     validate_question(question, config)
     result = llm.structured(
         UNDERSTAND_PROMPT,
-        {"question": question, "history": [h.model_dump() for h in history]},
+        {
+            "question": question,
+            "history": [h.model_dump() for h in history],
+            "runtime": runtime or {},
+        },
         UnderstoodRequest,
         deadline,
     )

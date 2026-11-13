@@ -136,6 +136,7 @@ def test_indirect_people_question_uses_tool_descriptions(scenario):
     selection = next(payload for schema, payload in calls if schema is ToolSelection)
     assert {tool["name"] for tool in selection["tools"]} == {
         "get_my_team",
+        "manage_leave",
         "read_jira",
         "search_documents",
         "read_conversation",

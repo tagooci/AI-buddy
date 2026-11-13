@@ -9,6 +9,8 @@ from langgraph.graph import END, START, StateGraph
 
 from agent.clients.llm import parse_json_content
 from agent.conversation import history_records, validate_conversation
+from agent.leave_flow import run_leave
+from agent.leave_preparation import prepare_leave
 from agent.prompts import ANSWER_PROMPT, CONVERSATION_PROMPT, TOOL_ANSWER_PROMPT
 from agent.routing import INTENT_TOOLS, assess_evidence, understand
 from agent.schemas import (
@@ -19,6 +21,7 @@ from agent.schemas import (
     GenerationResult,
     HistoryMessage,
     JiraRequest,
+    LeaveRequest,
     SearchCandidate,
 )
 from agent.search.context import build_context
@@ -43,6 +46,7 @@ class RAGState(TypedDict, total=False):
     sources: dict
     raw: dict
     answer: dict
+    trusted_leave: bool
     tool_records: list[dict]
     task: dict
     attempted_tools: list[str]
@@ -69,8 +73,30 @@ def build_graph(agent, checkpointer, deadline: Deadline):
     cfg = agent.config
 
     def understand_request(state):
+        action = agent.trusted_leave_action
+        if action is not None:
+            from agent.schemas import PreparedQuery
+
+            prepared = PreparedQuery(
+                query=state["question"][:2000],
+                intent="leave",
+                leave=LeaveRequest(action=action["decision"], confirmation_id=action["draft_id"]),
+            )
+            return {"prepared": prepared.model_dump(), "trusted_leave": True}
         history = select_history([HistoryMessage(**h) for h in state["history"]], cfg)
-        task = understand(state["question"], history, agent.llm, cfg, deadline)
+        active = (
+            agent.leave_store.collecting(agent.user_id)
+            if agent.leave_store and agent.user_id
+            else None
+        )
+        task = understand(
+            state["question"],
+            history,
+            agent.llm,
+            cfg,
+            deadline,
+            runtime={"saved_draft": active["payload"]} if active else None,
+        )
         update = {
             "history": [h.model_dump() for h in history],
             "task": task.model_dump(),
@@ -88,7 +114,7 @@ def build_graph(agent, checkpointer, deadline: Deadline):
 
     def stop_answer(state, content, status="insufficient_context"):
         intent = state.get("prepared", {}).get("intent", "documents")
-        basis = "tools" if intent in {"team", "jira"} else intent
+        basis = "tools" if intent in {"team", "jira", "leave"} else intent
         return AgentAnswer(content=content, status=status, sources=[], basis=basis).model_dump()
 
     def prepare_query(state):
@@ -184,6 +210,7 @@ def build_graph(agent, checkpointer, deadline: Deadline):
             "conversation": "conversation_generate",
             "team": "tool_generate",
             "jira": "tool_generate",
+            "leave": "tool_generate",
         }[state["prepared"]["intent"]]
 
     def conversation_generate(state):
@@ -208,6 +235,36 @@ def build_graph(agent, checkpointer, deadline: Deadline):
     def conversation_validate(state):
         deadline.remaining()
         return {"answer": validate_conversation(state["raw"], state["history"]).model_dump()}
+
+    def leave_prepare(state):
+        prepared = prepare_leave(
+            state["question"],
+            [HistoryMessage(**h) for h in state["history"]],
+            agent.llm,
+            cfg,
+            deadline,
+            (lambda: agent.jira_factory(deadline).client.myself()) if agent.jira_factory else None,
+            (lambda: agent.leave_store.collecting(agent.user_id))
+            if agent.leave_store and agent.user_id
+            else None,
+        )
+        if prepared.intent != "leave":
+            return {
+                "answer": stop_answer(
+                    state, "Уточните действие с заявкой на отсутствие.", "needs_clarification"
+                )
+            }
+        if prepared.leave.action == "draft":
+            prepared.needs_clarification = False
+        if prepared.needs_clarification:
+            return {"answer": stop_answer(state, prepared.clarification, "needs_clarification")}
+        return {"prepared": prepared.model_dump()}
+
+    def leave_execute(state):
+        result = run_leave(agent, LeaveRequest(**state["prepared"]["leave"]), deadline)
+        if isinstance(result, AgentAnswer):
+            return {"answer": result.model_dump()}
+        return {"tool_records": result}
 
     def team_read(state):
         return {"tool_records": read_team(agent, deadline)}
@@ -312,6 +369,8 @@ def build_graph(agent, checkpointer, deadline: Deadline):
         ("prepare", prepare_query),
         ("rewrite_query", rewrite_search),
         ("review_evidence", review_evidence),
+        ("leave_prepare", leave_prepare),
+        ("leave_execute", leave_execute),
         ("team_read", team_read),
         ("jira_read", jira_read),
         ("tool_generate", tool_generate),
@@ -328,24 +387,46 @@ def build_graph(agent, checkpointer, deadline: Deadline):
     builder.add_edge(START, "understand_request")
     builder.add_conditional_edges(
         "understand_request",
-        lambda s: END if s.get("answer") else "prepare",
-        {END: END, "prepare": "prepare"},
+        lambda s: (
+            END if s.get("answer") else ("leave_execute" if s.get("trusted_leave") else "prepare")
+        ),
+        {END: END, "prepare": "prepare", "leave_execute": "leave_execute"},
     )
 
     def route(state):
         if state.get("answer"):
             return END
-        return {"conversation": "review_evidence", "team": "team_read", "jira": "jira_read"}.get(
-            state["prepared"].get("intent"), "rewrite_query"
-        )
+        return {
+            "conversation": "review_evidence",
+            "team": "team_read",
+            "jira": "jira_read",
+            "leave": "leave_prepare",
+        }.get(state["prepared"].get("intent"), "rewrite_query")
 
     builder.add_conditional_edges(
         "prepare",
         route,
         {
             name: name
-            for name in (END, "review_evidence", "team_read", "jira_read", "rewrite_query")
+            for name in (
+                END,
+                "review_evidence",
+                "team_read",
+                "jira_read",
+                "leave_prepare",
+                "rewrite_query",
+            )
         },
+    )
+    builder.add_conditional_edges(
+        "leave_prepare",
+        lambda s: END if s.get("answer") else "leave_execute",
+        {END: END, "leave_execute": "leave_execute"},
+    )
+    builder.add_conditional_edges(
+        "leave_execute",
+        lambda s: END if s.get("answer") else "review_evidence",
+        {END: END, "review_evidence": "review_evidence"},
     )
     builder.add_edge("rewrite_query", "retrieve")
     builder.add_edge("team_read", "review_evidence")

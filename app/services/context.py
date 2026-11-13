@@ -29,4 +29,8 @@ def get_answer_context(message_id: UUID) -> tuple[str, list[HistoryMessage]]:
         ).all()
         history = [HistoryMessage(role=row.role, content=row.content) for row in reversed(rows)]
         question_text = question.content
+        if question.leave_action:
+            action = question.leave_action
+            verb = "Отправить" if action["decision"] == "confirm" else "Отменить"
+            question_text = f"{verb} заявку {action['draft_id']}"
     return question_text, history

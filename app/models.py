@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 
 from pgvector.sqlalchemy import VECTOR
 from sqlalchemy import (
+    JSON,
     CheckConstraint,
     Date,
     DateTime,
@@ -20,7 +21,12 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from agent.leave_store import leave_inputs, leave_operations
 from app.extensions import db
+
+# Include the standalone workflow table in Alembic metadata.
+leave_operations.to_metadata(db.metadata)
+leave_inputs.to_metadata(db.metadata)
 
 
 def utc_now() -> datetime:
@@ -80,6 +86,7 @@ class Message(db.Model):
     user_id: Mapped[UUID] = mapped_column(Uuid)
     role: Mapped[str] = mapped_column(String(16))
     content: Mapped[str] = mapped_column(Text)
+    leave_action: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     status: Mapped[str] = mapped_column(String(32))
     reply_to_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("messages.id", ondelete="CASCADE"), index=True
@@ -116,7 +123,10 @@ class MessageRequest(db.Model):
     __tablename__ = "message_requests"
     __table_args__ = (
         UniqueConstraint("user_id", "client_request_id", name="uq_requests_user_client_request"),
-        CheckConstraint("state IN ('processing', 'paused', 'stopping', 'completed', 'failed')", name="ck_requests_state"),
+        CheckConstraint(
+            "state IN ('processing', 'paused', 'stopping', 'completed', 'failed')",
+            name="ck_requests_state",
+        ),
         Index(
             "uq_requests_one_active_per_message",
             "user_message_id",

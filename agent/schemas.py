@@ -96,6 +96,43 @@ class JiraRequest(StrictModel):
     start_at: int = Field(default=0, ge=0)
 
 
+class LeaveRequest(StrictModel):
+    action: Literal[
+        "fields",
+        "draft",
+        "request",
+        "approvals",
+        "comments",
+        "confirm",
+        "cancel",
+        "my_requests",
+        "drafts",
+        "resume_draft",
+        "delete_drafts",
+        "count",
+        "latest",
+        "search",
+        "refusal",
+        "revise_refused",
+        "recover",
+    ] = "fields"
+    issue_key: str = Field(default="", max_length=100)
+    summary: str = Field(default="", max_length=255)
+    kind: str = Field(default="", max_length=255)
+    starts_at: str = Field(default="", max_length=100)
+    ends_at: str = Field(default="", max_length=100)
+    confirmation_id: str = Field(default="", max_length=32)
+    fresh: bool = False
+    status_filter: Literal["all", "pending", "approved", "declined"] = "all"
+    kind_filter: str = Field(default="", max_length=255)
+    search_text: str = Field(default="", max_length=255)
+    date_from: str = Field(default="", max_length=10)
+    date_to: str = Field(default="", max_length=10)
+    date_field: Literal["created", "absence"] = "absence"
+    start_at: int = Field(default=0, ge=0)
+    limit: int = Field(default=20, ge=1, le=50)
+
+
 class UnderstoodRequest(StrictModel):
     question: str = Field(min_length=1, max_length=2000)
     required_facts: list[str] = Field(min_length=1, max_length=8)
@@ -104,7 +141,9 @@ class UnderstoodRequest(StrictModel):
 
 
 class ToolSelection(StrictModel):
-    tool: Literal["get_my_team", "read_jira", "search_documents", "read_conversation"]
+    tool: Literal[
+        "get_my_team", "read_jira", "search_documents", "read_conversation", "manage_leave"
+    ]
     jira: JiraRequest = Field(default_factory=JiraRequest)
     needs_clarification: bool = False
     clarification: str = Field(default="", max_length=1000)
@@ -121,7 +160,8 @@ class SearchQuery(StrictModel):
 
 
 class PreparedQuery(StrictModel):
-    intent: Literal["documents", "conversation", "team", "jira"] = "documents"
+    leave: LeaveRequest = Field(default_factory=LeaveRequest)
+    intent: Literal["documents", "conversation", "team", "jira", "leave"] = "documents"
     jira: JiraRequest = Field(default_factory=JiraRequest)
     query: str = Field(min_length=1, max_length=2000)
     needs_clarification: bool = False

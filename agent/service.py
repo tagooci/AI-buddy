@@ -35,7 +35,13 @@ class Agent:
         user_id: UUID | None = None,
         team_session_factory: Callable | None = None,
         jira_factory: Callable | None = None,
+        leave_store=None,
+        trusted_leave_action: dict | None = None,
+        operation_id: UUID | None = None,
     ) -> None:
+        self.trusted_leave_action = trusted_leave_action
+        self.leave_store = leave_store
+        self.operation_id = operation_id
         self.user_id = user_id
         self.team_session_factory = team_session_factory
         self.jira_factory = jira_factory

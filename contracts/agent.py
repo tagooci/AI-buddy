@@ -47,3 +47,6 @@ class AgentAnswer(BaseModel):
     sources: list[AgentSource]
     # Set by trusted graph code, never by the model; not exposed in the HTTP response.
     basis: Literal["documents", "conversation", "tools"] = "documents"
+    # Trusted graph metadata; never supplied by answer generation.
+    show_leave_drafts: bool = False
+    leave_draft_id: str | None = None

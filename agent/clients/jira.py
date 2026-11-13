@@ -1,4 +1,4 @@
-"""Read-only Jira Cloud transport. Construction and imports perform no I/O."""
+"""Jira Cloud transport. Construction and imports perform no I/O."""
 
 from __future__ import annotations
 
@@ -117,7 +117,7 @@ class _NoRedirect(HTTPRedirectHandler):
 
 
 class JiraClient:
-    """Only known read endpoints are exposed, including POST-based JQL search.
+    """Jira task read endpoints and shared transport for standalone JSM tools.
 
     Permissions are those of the configured Jira account. Application-level
     authorization for multiple AI Buddy users belongs to the future caller.
@@ -176,7 +176,7 @@ class JiraClient:
             code, message = {
                 400: ("JIRA_INVALID_REQUEST", "Jira отклонила параметры запроса или JQL."),
                 401: ("JIRA_UNAUTHORIZED", "Проверьте email и API token Jira."),
-                403: ("JIRA_FORBIDDEN", "Недостаточно прав для чтения данных Jira."),
+                403: ("JIRA_FORBIDDEN", "Недостаточно прав для операции Jira."),
                 404: ("JIRA_NOT_FOUND", "Объект Jira не найден или недоступен этому аккаунту."),
                 429: ("JIRA_RATE_LIMITED", "Превышен лимит запросов к Jira."),
             }.get(status, ("JIRA_UNAVAILABLE", "Не удалось получить данные из Jira."))

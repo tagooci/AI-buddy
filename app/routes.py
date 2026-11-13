@@ -126,3 +126,147 @@ def message_status(message_id: UUID):
     if answer:
         response["assistant_message"] = serialize_message(answer)
     return response
+
+
+@api.route("/messages/<uuid:message_id>/leave-decision", methods=["GET", "POST"])
+def leave_decision(message_id: UUID):
+    from app.extensions import db
+    from app.schemas.messages import LeaveDecisionRequest
+    from app.services.leave_actions import draft_for_message
+
+    if request.method == "GET":
+        row = draft_for_message(g.user_id, message_id)
+        return {"state": row["state"], "summary": row["payload"].get("summary", "")}
+    if request.mimetype != "application/json":
+        raise ApiError("UNSUPPORTED_MEDIA_TYPE", "Ожидается Content-Type: application/json.", 415)
+    try:
+        payload = LeaveDecisionRequest.model_validate(request.get_json())
+    except ValidationError as error:
+        raise ApiError("INVALID_REQUEST", "Укажите решение и client_request_id.") from error
+    with db.session.begin():
+        draft = draft_for_message(g.user_id, message_id)
+    text = "Подтвердить отправку заявки" if payload.decision == "confirm" else "Отменить заявку"
+    return create_message(
+        g.user_id,
+        text,
+        payload.client_request_id,
+        leave_action={"decision": payload.decision, "draft_id": draft["id"]},
+    )
+
+
+@api.get("/leave-drafts")
+def leave_drafts():
+    from app.services.leave_actions import list_drafts
+
+    return list_drafts(g.user_id)
+
+
+@api.post("/leave-drafts/<draft_id>/delete")
+def delete_leave_draft(draft_id: str):
+    import re
+
+    from agent.config import AgentConfig, _database_engine
+    from agent.leave_store import LeaveStore
+    from contracts.agent import AgentError
+
+    if not re.fullmatch(r"[a-f0-9]{32}", draft_id):
+        raise ApiError("LEAVE_DRAFT_NOT_FOUND", "Черновик не найден.", 404)
+    try:
+        row = LeaveStore(_database_engine(AgentConfig.from_env().database_url)).delete(
+            g.user_id, draft_id
+        )
+    except AgentError as error:
+        raise ApiError(error.code, error.message, 404) from error
+    if row["state"] != "deleted":
+        raise ApiError(
+            "LEAVE_DRAFT_ALREADY_SENT", "Отправка уже началась. Этот черновик нельзя удалить.", 409
+        )
+    return {"state": "deleted"}
+
+
+@api.post("/messages/<uuid:message_id>/leave-title")
+def rename_leave_draft(message_id: UUID):
+    from pydantic import BaseModel, ConfigDict, Field
+
+    from agent.clients.jira import JiraError
+    from agent.config import AgentConfig, _database_engine
+    from agent.leave_store import LeaveStore
+    from app.extensions import db
+    from app.services.leave_actions import draft_for_message
+    from contracts.agent import AgentError
+
+    class Payload(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        summary: str = Field(strict=True, min_length=1, max_length=255)
+
+    if request.mimetype != "application/json":
+        raise ApiError("UNSUPPORTED_MEDIA_TYPE", "Ожидается Content-Type: application/json.", 415)
+    try:
+        payload = Payload.model_validate(request.get_json())
+    except ValidationError as error:
+        raise ApiError(
+            "INVALID_REQUEST", "Укажите название длиной от 1 до 255 символов."
+        ) from error
+    with db.session.begin():
+        draft = draft_for_message(g.user_id, message_id)
+    try:
+        return LeaveStore(_database_engine(AgentConfig.from_env().database_url)).rename(
+            g.user_id, draft["id"], payload.summary
+        )
+    except (AgentError, JiraError) as error:
+        raise ApiError(
+            error.code, error.message, 409 if error.code == "LEAVE_DRAFT_LOCKED" else 400
+        ) from error
+
+
+@api.route("/messages/<uuid:message_id>/leave-edit", methods=["GET", "POST"])
+def edit_leave_draft(message_id: UUID):
+    from pydantic import BaseModel, ConfigDict, Field
+
+    from agent.clients.jira import JiraError
+    from agent.config import AgentConfig, _database_engine
+    from agent.leave_store import LeaveStore
+    from agent.tools.jira_leave import JiraLeaveTools
+    from app.extensions import db
+    from app.services.leave_actions import draft_for_message
+    from contracts.agent import AgentError
+
+    with db.session.begin():
+        row = draft_for_message(g.user_id, message_id)
+    if row["state"] != "draft":
+        raise ApiError("LEAVE_DRAFT_LOCKED", "Редактирование доступно только до отправки.", 409)
+    tools = JiraLeaveTools.from_env()
+    try:
+        options = next(
+            f.options for f in tools.get_leave_fields() if f.id == tools.config.kind_field
+        )
+        if request.method == "GET":
+            return {"values": row["payload"], "options": [o.model_dump() for o in options]}
+        if request.mimetype != "application/json":
+            raise ApiError("UNSUPPORTED_MEDIA_TYPE", "Ожидается JSON.", 415)
+
+        class Payload(BaseModel):
+            model_config = ConfigDict(extra="forbid", strict=True)
+            summary: str = Field(min_length=1, max_length=255)
+            kind_id: str
+            starts_at: str
+            ends_at: str
+
+        try:
+            payload = Payload.model_validate(request.get_json()).model_dump()
+        except ValidationError as error:
+            raise ApiError(
+                "INVALID_REQUEST", "Проверьте название, вид отсутствия и даты.", 400
+            ) from error
+        tools.validate_leave_request(**payload)
+        if "\n" in payload["summary"] or "\r" in payload["summary"]:
+            raise ApiError("INVALID_REQUEST", "Название должно быть одной строкой.", 400)
+        payload["summary"] = payload["summary"].strip()
+        label = next(o.label for o in options if o.id == payload["kind_id"])
+        return LeaveStore(_database_engine(AgentConfig.from_env().database_url)).edit(
+            g.user_id, row["id"], payload, label
+        )
+    except (AgentError, JiraError) as error:
+        raise ApiError(
+            error.code, error.message, 409 if error.code == "LEAVE_DRAFT_LOCKED" else 400
+        ) from error
