@@ -44,7 +44,7 @@ def wait_status(client, message_id, status):
     pytest.fail(f"Expected {status}: {response.json}")
 
 
-def test_stop_new_question_resume_from_postgres(app, monkeypatch):
+def test_stop_new_question_resume_from_postgres(app, monkeypatch, semantic_model):
     import app.services.runs as runs
 
     cfg = AgentConfig(
@@ -58,7 +58,7 @@ def test_stop_new_question_resume_from_postgres(app, monkeypatch):
     entered, release = Event(), Event()
     calls = []
 
-    def prepare(question, *args):
+    def prepare(question, *args, **kwargs):
         calls.append(question)
         if question == "old":
             entered.set()
@@ -77,6 +77,7 @@ def test_stop_new_question_resume_from_postgres(app, monkeypatch):
         llm=SimpleNamespace(),
         embeddings=SimpleNamespace(embed=lambda qs, _: [[1.0, 0.0]] * len(qs)),
     )
+    semantic_model(fake, "search_documents")
     monkeypatch.setattr(runs, "Agent", lambda *a, **kw: fake)
     monkeypatch.setattr(runs.AgentConfig, "from_env", lambda: cfg)
     client = app.test_client()
@@ -188,7 +189,7 @@ def test_foreign_message_is_hidden(app):
     assert client.post(f"/api/messages/{message_id}/resume").status_code == 404
 
 
-def test_background_team_branch_receives_authenticated_user(app, monkeypatch):
+def test_background_team_branch_receives_authenticated_user(app, monkeypatch, semantic_model):
     from unittest.mock import Mock
 
     import app.services.runs as runs
@@ -216,7 +217,9 @@ def test_background_team_branch_receives_authenticated_user(app, monkeypatch):
     )
 
     def make_agent(config, **kwargs):
-        return Agent(config, llm=llm, **kwargs)
+        agent = Agent(config, llm=llm, **kwargs)
+        semantic_model(agent, "get_my_team")
+        return agent
 
     monkeypatch.setattr(runs, "Agent", make_agent)
     monkeypatch.setattr(runs.AgentConfig, "from_env", lambda: cfg)

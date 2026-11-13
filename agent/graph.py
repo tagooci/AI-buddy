@@ -1,5 +1,6 @@
 """Checkpointable RAG. State contains only JSON-compatible values."""
 
+import logging
 from dataclasses import asdict
 from typing import Any, TypedDict
 from uuid import UUID
@@ -9,10 +10,12 @@ from langgraph.graph import END, START, StateGraph
 from agent.clients.llm import parse_json_content
 from agent.conversation import history_records, validate_conversation
 from agent.prompts import ANSWER_PROMPT, CONVERSATION_PROMPT, TOOL_ANSWER_PROMPT
+from agent.routing import INTENT_TOOLS, assess_evidence, understand
 from agent.schemas import (
     AgentAnswer,
     AgentSource,
     Deadline,
+    EvidenceReview,
     GenerationResult,
     HistoryMessage,
     JiraRequest,
@@ -21,11 +24,13 @@ from agent.schemas import (
 from agent.search.context import build_context
 from agent.search.fusion import fuse
 from agent.search.lexical import search as lexical_search
-from agent.search.query import prepare, select_history
+from agent.search.query import prepare, rewrite_query, select_history
 from agent.search.rerank import rerank
 from agent.search.semantic import ensure_index
 from agent.search.semantic import search as semantic_search
 from agent.tool_results import missing_jira_argument, read_jira, read_team, validate_tool_answer
+
+logger = logging.getLogger(__name__)
 
 
 class RAGState(TypedDict, total=False):
@@ -39,6 +44,10 @@ class RAGState(TypedDict, total=False):
     raw: dict
     answer: dict
     tool_records: list[dict]
+    task: dict
+    attempted_tools: list[str]
+    reselections: int
+    assessment: dict
 
 
 def dump_candidate(candidate):
@@ -59,23 +68,123 @@ def load_candidate(raw):
 def build_graph(agent, checkpointer, deadline: Deadline):
     cfg = agent.config
 
-    def prepare_query(state):
+    def understand_request(state):
         history = select_history([HistoryMessage(**h) for h in state["history"]], cfg)
-        prepared = prepare(state["question"], history, agent.llm, cfg, deadline)
-        update = {"history": [h.model_dump() for h in history], "prepared": prepared.model_dump()}
-        missing = missing_jira_argument(prepared.jira) if prepared.intent == "jira" else None
-        if missing:
-            return {
-                **update,
-                "answer": AgentAnswer(
-                    content=missing, status="needs_clarification", sources=[], basis="tools"
-                ).model_dump(),
-            }
-        if prepared.needs_clarification:
+        task = understand(state["question"], history, agent.llm, cfg, deadline)
+        update = {
+            "history": [h.model_dump() for h in history],
+            "task": task.model_dump(),
+            "attempted_tools": [],
+            "reselections": 0,
+        }
+        if task.needs_clarification:
             update["answer"] = AgentAnswer(
-                content=prepared.clarification, status="needs_clarification", sources=[]
+                content=task.clarification, status="needs_clarification", sources=[]
             ).model_dump()
         return update
+
+    def current_question(state):
+        return state.get("task", {}).get("question", state["question"])
+
+    def stop_answer(state, content, status="insufficient_context"):
+        intent = state.get("prepared", {}).get("intent", "documents")
+        basis = "tools" if intent in {"team", "jira"} else intent
+        return AgentAnswer(content=content, status=status, sources=[], basis=basis).model_dump()
+
+    def prepare_query(state):
+        history = select_history([HistoryMessage(**h) for h in state["history"]], cfg)
+        attempted = state.get("attempted_tools", [])
+        prepared = prepare(
+            current_question(state),
+            history,
+            agent.llm,
+            cfg,
+            deadline,
+            task=state.get("task"),
+            feedback=state.get("assessment"),
+            attempted=attempted,
+        )
+        update = {
+            "history": [h.model_dump() for h in history],
+            "prepared": prepared.model_dump(),
+            "records": [],
+            "sources": {},
+            "tool_records": [],
+        }
+        tool = INTENT_TOOLS[prepared.intent]
+        logger.info("agent tool selected tool=%s previous_count=%d", tool, len(attempted))
+        if prepared.needs_clarification:
+            update["answer"] = stop_answer(state, prepared.clarification, "needs_clarification")
+        elif tool in attempted:
+            update["answer"] = stop_answer(
+                state, "Доступные источники пока не позволяют подтвердить ответ. Уточните вопрос."
+            )
+        else:
+            update["attempted_tools"] = [*attempted, tool]
+            missing = missing_jira_argument(prepared.jira) if prepared.intent == "jira" else None
+            if missing:
+                update["answer"] = stop_answer(state, missing, "needs_clarification")
+        return update
+
+    def rewrite_search(state):
+        prepared = dict(state["prepared"])
+        prepared["query"] = rewrite_query(current_question(state), agent.llm, cfg, deadline)
+        return {"prepared": prepared}
+
+    def review_evidence(state):
+        intent = state["prepared"]["intent"]
+        if intent == "documents":
+            records = state.get("records", [])
+        elif intent == "conversation":
+            records = history_records(state["history"])
+        else:
+            records = [
+                {k: v for k, v in record.items() if k != "source"}
+                for record in state.get("tool_records", [])
+            ]
+        review = assess_evidence(
+            state.get("task", {"question": state["question"]}),
+            INTENT_TOOLS[intent],
+            records,
+            agent.llm,
+            deadline,
+        )
+        if (
+            intent in {"documents", "conversation"}
+            and not records
+            and review.verdict == "sufficient"
+        ):
+            review = EvidenceReview(verdict="insufficient", reason="В источнике нет записей.")
+        logger.info(
+            "agent evidence reviewed tool=%s verdict=%s reselections=%d",
+            INTENT_TOOLS[intent],
+            review.verdict,
+            state.get("reselections", 0),
+        )
+        update = {"assessment": review.model_dump()}
+        if review.verdict == "wrong_source" and state.get("reselections", 0) < 1:
+            update["reselections"] = state.get("reselections", 0) + 1
+        elif review.verdict == "ambiguous":
+            update["answer"] = stop_answer(state, review.clarification, "needs_clarification")
+        elif review.verdict != "sufficient":
+            update["answer"] = stop_answer(
+                state,
+                "В доступных данных недостаточно сведений для подтверждённого ответа. "
+                "Уточните вопрос или обратитесь к наставнику.",
+            )
+        return update
+
+    def after_review(state):
+        if state.get("answer"):
+            return END
+        if state["assessment"]["verdict"] == "wrong_source":
+            return "prepare"
+        return {
+            "documents": "generate",
+            "conversation": "conversation_generate",
+            "team": "tool_generate",
+            "jira": "tool_generate",
+        }[state["prepared"]["intent"]]
 
     def conversation_generate(state):
         if not state["history"]:
@@ -90,7 +199,7 @@ def build_graph(agent, checkpointer, deadline: Deadline):
             }
         result = agent.llm.structured(
             CONVERSATION_PROMPT,
-            {"question": state["question"], "HISTORY": history_records(state["history"])},
+            {"question": current_question(state), "HISTORY": history_records(state["history"])},
             GenerationResult,
             deadline,
         )
@@ -114,7 +223,7 @@ def build_graph(agent, checkpointer, deadline: Deadline):
         result = agent.llm.structured(
             TOOL_ANSWER_PROMPT,
             {
-                "question": state["question"],
+                "question": current_question(state),
                 "history": state["history"],
                 "RECORDS": [
                     {k: v for k, v in record.items() if k != "source"}
@@ -133,7 +242,9 @@ def build_graph(agent, checkpointer, deadline: Deadline):
     def retrieve(state):
         ensure_index(agent.connect, cfg, deadline)
         queries = list(
-            dict.fromkeys([state["question"].strip()[:2000], state["prepared"]["query"].strip()])
+            dict.fromkeys(
+                [current_question(state).strip()[:2000], state["prepared"]["query"].strip()]
+            )
         )[: cfg.max_search_queries]
         vectors = agent.embeddings.embed(queries, deadline)
         rankings = []
@@ -164,13 +275,6 @@ def build_graph(agent, checkpointer, deadline: Deadline):
             [load_candidate(c) for c in state["selected"]], agent.connect, cfg, deadline
         )
         update = {"records": records, "sources": {k: v.model_dump() for k, v in sources.items()}}
-        if not records:
-            update["answer"] = AgentAnswer(
-                content="В доступных материалах не найдено достаточно "
-                "информации для ответа. Уточните вопрос или обратитесь к наставнику.",
-                status="insufficient_context",
-                sources=[],
-            ).model_dump()
         return update
 
     def generate(state):
@@ -187,7 +291,8 @@ def build_graph(agent, checkpointer, deadline: Deadline):
             {
                 "role": "user",
                 "content": json.dumps(
-                    {"question": state["question"], "SOURCES": state["records"]}, ensure_ascii=False
+                    {"question": current_question(state), "SOURCES": state["records"]},
+                    ensure_ascii=False,
                 ),
             },
         ]
@@ -203,7 +308,10 @@ def build_graph(agent, checkpointer, deadline: Deadline):
 
     builder = StateGraph(RAGState)
     for name, node in [
+        ("understand_request", understand_request),
         ("prepare", prepare_query),
+        ("rewrite_query", rewrite_search),
+        ("review_evidence", review_evidence),
         ("team_read", team_read),
         ("jira_read", jira_read),
         ("tool_generate", tool_generate),
@@ -217,42 +325,50 @@ def build_graph(agent, checkpointer, deadline: Deadline):
         ("validate", validate),
     ]:
         builder.add_node(name, node)
-    builder.add_edge(START, "prepare")
+    builder.add_edge(START, "understand_request")
+    builder.add_conditional_edges(
+        "understand_request",
+        lambda s: END if s.get("answer") else "prepare",
+        {END: END, "prepare": "prepare"},
+    )
 
     def route(state):
-        if "answer" in state:
+        if state.get("answer"):
             return END
-        return {
-            "conversation": "conversation_generate",
-            "team": "team_read",
-            "jira": "jira_read",
-        }.get(state["prepared"].get("intent"), "retrieve")
+        return {"conversation": "review_evidence", "team": "team_read", "jira": "jira_read"}.get(
+            state["prepared"].get("intent"), "rewrite_query"
+        )
 
     builder.add_conditional_edges(
         "prepare",
         route,
         {
             name: name
-            for name in (END, "conversation_generate", "team_read", "jira_read", "retrieve")
+            for name in (END, "review_evidence", "team_read", "jira_read", "rewrite_query")
         },
     )
-    builder.add_edge("team_read", "tool_generate")
-    builder.add_edge("jira_read", "tool_generate")
+    builder.add_edge("rewrite_query", "retrieve")
+    builder.add_edge("team_read", "review_evidence")
+    builder.add_edge("jira_read", "review_evidence")
+    builder.add_conditional_edges(
+        "review_evidence",
+        after_review,
+        {
+            name: name
+            for name in (END, "prepare", "generate", "conversation_generate", "tool_generate")
+        },
+    )
     builder.add_edge("tool_generate", "tool_validate")
     builder.add_edge("tool_validate", END)
     builder.add_conditional_edges(
         "conversation_generate",
-        lambda s: END if "answer" in s else "conversation_validate",
+        lambda s: END if s.get("answer") else "conversation_validate",
         {END: END, "conversation_validate": "conversation_validate"},
     )
     builder.add_edge("conversation_validate", END)
     builder.add_edge("retrieve", "rerank")
     builder.add_edge("rerank", "context")
-    builder.add_conditional_edges(
-        "context",
-        lambda s: END if "answer" in s else "generate",
-        {END: END, "generate": "generate"},
-    )
+    builder.add_edge("context", "review_evidence")
     builder.add_edge("generate", "validate")
     builder.add_edge("validate", END)
     # Each invocation completes exactly one node. Its output is durable before we inspect stop.

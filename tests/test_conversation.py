@@ -15,7 +15,7 @@ from contracts.agent import AgentAnswer
 
 
 @pytest.fixture
-def conversation_agent():
+def conversation_agent(semantic_model):
     config = AgentConfig(
         database_url="postgresql://unused",
         llm_base_url="http://localhost/v1",
@@ -34,6 +34,7 @@ def conversation_agent():
     connect = Mock(side_effect=AssertionError("Conversation must not query search database"))
     embeddings = SimpleNamespace(embed=Mock(side_effect=AssertionError("No embeddings for recall")))
     agent = Agent(config, llm=llm, embeddings=embeddings, connect=connect)
+    semantic_model(agent, "read_conversation")
     return agent
 
 
@@ -54,13 +55,13 @@ def test_recall_skips_retrieval_and_passes_application_validation(conversation_a
     assert payload["HISTORY"][0] == {"id": "H1", "role": "user", "content": "Какая миссия Авито?"}
 
 
-def test_empty_history_has_no_model_or_search_call(conversation_agent):
+def test_empty_history_has_no_answer_generation_or_search_call(conversation_agent):
     agent = conversation_agent
     answer = agent.answer("Что я спрашивал ранее?", [])
     assert answer.status == "insufficient_context"
     assert answer.basis == "conversation"
     assert validate_answer(answer) == answer
-    agent.llm.structured.assert_not_called()
+    assert all(call.args[2] is not GenerationResult for call in agent.llm.structured.call_args_list)
     agent.connect.assert_not_called()
 
 
@@ -69,16 +70,28 @@ def test_history_route_can_resume_after_generation(conversation_agent):
     history = [HistoryMessage(role="user", content="Какая миссия Авито?")]
     saver = InMemorySaver()
     graph = build_graph(agent, saver, Deadline.after(30))
-    checks = iter([False, False, True])
+
     assert (
-        drive_graph(graph, "recall", "что я спрашивал ранее", history, lambda: next(checks)) is None
+        drive_graph(
+            graph,
+            "recall",
+            "что я спрашивал ранее",
+            history,
+            lambda: (
+                graph.get_state({"configurable": {"thread_id": "recall"}}).next
+                == ("conversation_validate",)
+            ),
+        )
+        is None
     )
     assert graph.get_state({"configurable": {"thread_id": "recall"}}).next == (
         "conversation_validate",
     )
     graph = build_graph(agent, saver, Deadline.after(30))
     assert drive_graph(graph, "recall", "ignored", []).basis == "conversation"
-    assert agent.llm.structured.call_count == 1
+    assert (
+        sum(call.args[2] is GenerationResult for call in agent.llm.structured.call_args_list) == 1
+    )
 
 
 @pytest.mark.parametrize("references", [[], ["S1"], ["H9"]])

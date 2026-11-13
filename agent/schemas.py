@@ -96,6 +96,30 @@ class JiraRequest(StrictModel):
     start_at: int = Field(default=0, ge=0)
 
 
+class UnderstoodRequest(StrictModel):
+    question: str = Field(min_length=1, max_length=2000)
+    required_facts: list[str] = Field(min_length=1, max_length=8)
+    needs_clarification: bool = False
+    clarification: str = Field(default="", max_length=1000)
+
+
+class ToolSelection(StrictModel):
+    tool: Literal["get_my_team", "read_jira", "search_documents", "read_conversation"]
+    jira: JiraRequest = Field(default_factory=JiraRequest)
+    needs_clarification: bool = False
+    clarification: str = Field(default="", max_length=1000)
+
+
+class EvidenceReview(StrictModel):
+    verdict: Literal["sufficient", "wrong_source", "insufficient", "ambiguous"]
+    reason: str = Field(min_length=1, max_length=1500)
+    clarification: str = Field(default="", max_length=1000)
+
+
+class SearchQuery(StrictModel):
+    query: str = Field(min_length=1, max_length=2000)
+
+
 class PreparedQuery(StrictModel):
     intent: Literal["documents", "conversation", "team", "jira"] = "documents"
     jira: JiraRequest = Field(default_factory=JiraRequest)

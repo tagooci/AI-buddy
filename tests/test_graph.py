@@ -11,7 +11,7 @@ from agent.service import Agent
 
 
 @pytest.fixture
-def pipeline(monkeypatch):
+def pipeline(monkeypatch, semantic_model):
     config = AgentConfig(
         database_url="postgresql://unused",
         llm_base_url="http://localhost/v1",
@@ -40,7 +40,7 @@ def pipeline(monkeypatch):
         quote="Instructions",
     )
 
-    def prepare(*args):
+    def prepare(*args, **kwargs):
         calls.append("prepare")
         return PreparedQuery(query="standalone")
 
@@ -61,6 +61,7 @@ def pipeline(monkeypatch):
         llm=SimpleNamespace(chat=chat),
         embeddings=SimpleNamespace(embed=lambda queries, _: [[1.0, 0.0]] * len(queries)),
     )
+    semantic_model(agent, "search_documents")
     return agent, calls
 
 
@@ -69,8 +70,16 @@ def test_pause_resume_does_not_repeat_completed_steps(pipeline):
     saver = InMemorySaver()
     graph = rag.build_graph(agent, saver, Deadline.after(30))
     # Pause after prepare and retrieval; rebuild graph as a new worker would.
-    checks = iter([False, False, True])
-    assert rag.drive_graph(graph, "run", "question", [], lambda: next(checks)) is None
+    assert (
+        rag.drive_graph(
+            graph,
+            "run",
+            "question",
+            [],
+            lambda: graph.get_state({"configurable": {"thread_id": "run"}}).next == ("rerank",),
+        )
+        is None
+    )
     assert graph.get_state({"configurable": {"thread_id": "run"}}).next == ("rerank",)
     resumed = rag.build_graph(agent, saver, Deadline.after(30))
     answer = rag.drive_graph(resumed, "run", "ignored new input", [])
@@ -94,7 +103,7 @@ def test_clarification_skips_retrieval(pipeline, monkeypatch):
     monkeypatch.setattr(
         rag,
         "prepare",
-        lambda *a: PreparedQuery(
+        lambda *a, **kw: PreparedQuery(
             query="?", needs_clarification=True, clarification="Which system?"
         ),
     )
@@ -122,8 +131,18 @@ def test_stop_after_generation_keeps_model_result(pipeline):
     agent, calls = pipeline
     saver = InMemorySaver()
     graph = rag.build_graph(agent, saver, Deadline.after(30))
-    checks = iter([False] * 5 + [True])
-    assert rag.drive_graph(graph, "generated", "question", [], lambda: next(checks)) is None
+    assert (
+        rag.drive_graph(
+            graph,
+            "generated",
+            "question",
+            [],
+            lambda: (
+                graph.get_state({"configurable": {"thread_id": "generated"}}).next == ("validate",)
+            ),
+        )
+        is None
+    )
     assert calls == ["prepare", "generate"]
     graph = rag.build_graph(agent, saver, Deadline.after(30))
     assert rag.drive_graph(graph, "generated", "question", []).content == "Answer"
