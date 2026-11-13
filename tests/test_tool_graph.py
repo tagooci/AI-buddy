@@ -15,7 +15,7 @@ from contracts.jira import JiraPage, JiraTask
 
 
 @pytest.fixture
-def tool_agent():
+def tool_agent(semantic_model):
     config = AgentConfig(
         database_url="postgresql://unused",
         llm_base_url="http://localhost/v1",
@@ -37,6 +37,7 @@ def tool_agent():
         embeddings=SimpleNamespace(embed=Mock(side_effect=AssertionError("No embeddings"))),
         connect=Mock(side_effect=AssertionError("No document search")),
     )
+    semantic_model(agent, lambda: "read_jira" if agent.jira_factory else "get_my_team")
     return agent
 
 
@@ -113,14 +114,16 @@ def test_jira_error_is_not_empty_result(tool_agent):
         tool_agent.answer("мои задачи в jira", [])
     assert error.value.code == "JIRA_UNAVAILABLE"
     assert error.value.retryable
-    tool_agent.llm.structured.assert_not_called()
+    assert all(
+        call.args[2] is not GenerationResult for call in tool_agent.llm.structured.call_args_list
+    )
 
 
 def test_missing_task_key_clarifies_without_tool_call(tool_agent, monkeypatch):
     monkeypatch.setattr(
         rag,
         "prepare",
-        lambda *a: PreparedQuery(
+        lambda *a, **kw: PreparedQuery(
             query="Комментарии задачи", intent="jira", jira=JiraRequest(action="comments")
         ),
     )
@@ -135,9 +138,21 @@ def test_pause_after_tool_read_does_not_repeat_read(tool_agent, monkeypatch):
     monkeypatch.setattr(tools, "get_my_team", read)
     saver = InMemorySaver()
     graph = rag.build_graph(tool_agent, saver, Deadline.after(30))
-    checks = iter([False, False, True])
-    assert rag.drive_graph(graph, "team", "какая у меня команда", [], lambda: next(checks)) is None
-    assert graph.get_state({"configurable": {"thread_id": "team"}}).next == ("tool_generate",)
+
+    assert (
+        rag.drive_graph(
+            graph,
+            "team",
+            "какая у меня команда",
+            [],
+            lambda: (
+                graph.get_state({"configurable": {"thread_id": "team"}}).next
+                == ("review_evidence",)
+            ),
+        )
+        is None
+    )
+    assert graph.get_state({"configurable": {"thread_id": "team"}}).next == ("review_evidence",)
     graph = rag.build_graph(tool_agent, saver, Deadline.after(30))
     assert rag.drive_graph(graph, "team", "ignored", []).basis == "tools"
     assert read.call_count == 1
@@ -213,4 +228,6 @@ def test_missing_jira_credentials_are_an_explicit_configuration_error(tool_agent
     with pytest.raises(AgentError) as error:
         tool_agent.answer("мои задачи в jira", [])
     assert error.value.code == "JIRA_CONFIGURATION_ERROR"
-    tool_agent.llm.structured.assert_not_called()
+    assert all(
+        call.args[2] is not GenerationResult for call in tool_agent.llm.structured.call_args_list
+    )
