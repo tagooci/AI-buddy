@@ -3,10 +3,9 @@ import { ChevronDown, ChevronRight, LoaderCircle } from 'lucide-react';
 import { adaptationApi } from '../api';
 import { AdaptationStore } from '../adaptation-store';
 
-type Track = 'adaptation' | 'backend';
-export function Sidebar() {
-  const [track, setTrack] = useState<Track>('adaptation');
-  return <SidebarPlan key={track} track={track} onSelect={setTrack} />;
+export type Track = 'adaptation' | 'backend';
+export function Sidebar({ track, onSelect }: { track: Track; onSelect: (track: Track) => void }) {
+  return <SidebarPlan key={track} track={track} onSelect={onSelect} />;
 }
 
 function SidebarPlan({ track, onSelect }: { track: Track; onSelect: (track: Track) => void }) {
