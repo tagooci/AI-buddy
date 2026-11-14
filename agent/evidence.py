@@ -57,3 +57,14 @@ def model_records(records):
                     if key not in {"id", "url", "document_path"}}
         output.append({"id": record["id"], "kind": kind, "data": data})
     return output
+
+
+def without_record_labels(content, record_ids):
+    """Keep machine reference IDs in metadata, not in the user-facing prose."""
+    import re
+
+    labels = "|".join(re.escape(ref) for ref in record_ids)
+    if not labels:
+        return content
+    group = rf"(?:{labels})(?:\s*[,;]\s*(?:{labels}))*"
+    return re.sub(rf"\s*(?:\({group}\)|\[{group}\])", "", content).strip()

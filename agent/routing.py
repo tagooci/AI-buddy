@@ -1,5 +1,6 @@
 """Semantic tool selection from capability descriptions; no user-phrase matching."""
 
+from agent.planning import planned_selection
 from agent.prompts import EVIDENCE_PROMPT, ROUTING_PROMPT, UNDERSTAND_PROMPT
 from agent.schemas import (
     AgentError,
@@ -87,14 +88,8 @@ def understand(question, history, llm, config, deadline, *, runtime=None):
 
 
 def select_tool(question, history, llm, deadline, *, task=None, feedback=None, attempted=None):
-    # An independent read can be selected by the same call that decomposed the request.
-    # Dependent arguments and source-reselection still receive current evidence.
-    if task and task.get("tool") and not task.get("depends_on") and not attempted:
-        result = ToolSelection(
-            tool=task["tool"], jira=task.get("jira") or {},
-            search_query=task.get("search_query", ""),
-        )
-    else:
+    result = planned_selection(task, attempted)
+    if result is None:
         result = llm.structured(
             ROUTING_PROMPT,
             {

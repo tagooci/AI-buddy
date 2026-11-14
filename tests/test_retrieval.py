@@ -38,3 +38,30 @@ def test_outage_without_evidence_is_not_empty_success(monkeypatch):
     config = SimpleNamespace(max_search_queries=2, rrf_k=60, rerank_limit=10)
     with pytest.raises(AgentError, match="missing index"):
         retrieval.retrieve(["setup"], None, None, config, Deadline.after(5))
+
+
+def test_hung_semantic_branch_preserves_fast_lexical_evidence(monkeypatch):
+    from threading import Event
+    from time import monotonic
+
+    candidate = SearchCandidate(
+        id=uuid4(), document_id=uuid4(), title="Guide", document_path="guide.md",
+        section="Setup", content="Run tests", url="https://example.org/guide", version="1",
+    )
+    release = Event()
+    monkeypatch.setattr(retrieval, "lexical_search", lambda *a: [candidate])
+    monkeypatch.setattr(retrieval, "ensure_index", lambda *a: None)
+    def slow_embeddings(*args):
+        release.wait(2)
+        return [[1., 0.]]
+    monkeypatch.setattr(retrieval, "semantic_search", lambda *a: [])
+    config = SimpleNamespace(max_search_queries=2, rrf_k=60, rerank_limit=10)
+    started = monotonic()
+    try:
+        result = retrieval.retrieve(
+            ["tests"], None, SimpleNamespace(embed=slow_embeddings), config, Deadline.after(.2)
+        )
+        assert monotonic() - started < .5
+        assert [c.id for c in result] == [candidate.id]
+    finally:
+        release.set()

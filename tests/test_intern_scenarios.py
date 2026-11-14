@@ -10,6 +10,7 @@ from agent.config import AgentConfig
 from agent.schemas import (
     AgentSource,
     GenerationResult,
+    JiraRequest,
     RequestTask,
     ToolSelection,
     UnderstoodRequest,
@@ -41,7 +42,8 @@ def test_scenario_synthesizes_real_step_records(monkeypatch, scenario):
     tasks = [
         RequestTask(question="Мои задачи" if first_task else "Мой прогресс",
                     required_facts=["текущее состояние"], response_kind="list",
-                    tool="read_jira" if first_task else "read_onboarding"),
+                    tool="read_jira" if first_task else "read_onboarding",
+                    jira=JiraRequest() if first_task else None),
         RequestTask(question="Моя команда", required_facts=["наставник"],
                     tool="get_my_team", response_kind="list"),
         RequestTask(question="План работы" if first_task else "Повестка встречи",
@@ -156,3 +158,12 @@ def test_document_evidence_keeps_distinct_source_ids_across_steps():
     result = dependency_evidence({"task": {"depends_on": [0, 1]}, "task_evidence": evidence})
     assert [r["id"] for r in result] == ["step0_S1", "step1_S1"]
     assert [r["source"]["title"] for r in result] == ["guide-a", "guide-b"]
+
+
+def test_internal_record_labels_are_removed_without_touching_task_keys():
+    from agent.evidence import without_record_labels
+    assert without_record_labels(
+        "Задача SCRUM-3 (step0_J2). Наставник (step1_T1).",
+        ["step0_J2", "step1_T1"],
+    ) == "Задача SCRUM-3. Наставник."
+    assert without_record_labels("См. (раздел 2).", ["step0_J2"]) == "См. (раздел 2)."

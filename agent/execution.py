@@ -15,8 +15,7 @@ class ReadExecutor:
         self.pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="agent-read")
         self.slots = BoundedSemaphore(workers)
 
-    def run(self, callback, deadline, maximum=None):
-        timeout = deadline.remaining(maximum)
+    def submit(self, callback):
         if not self.slots.acquire(blocking=False):
             raise AgentError("AGENT_BUSY", "Источники временно заняты. Повторите запрос.",
                              retryable=True)
@@ -26,6 +25,11 @@ class ReadExecutor:
             self.slots.release()
             raise
         future.add_done_callback(lambda _: self.slots.release())
+        return future
+
+    def run(self, callback, deadline, maximum=None):
+        timeout = deadline.remaining(maximum)
+        future = self.submit(callback)
         try:
             return future.result(timeout=timeout)
         except TimeoutError as error:

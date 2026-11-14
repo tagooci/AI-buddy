@@ -15,6 +15,8 @@ from agent.schemas import AgentError, ConnectionFactory
 _PROFILE_SETTINGS = {
     "rerank_enabled": bool,
     "rerank_timeout": float,
+    "tool_timeout": float,
+    "search_timeout": float,
     "rerank_model": str,
     "rerank_device": str,
     "rerank_batch_size": int,
@@ -62,6 +64,8 @@ class AgentConfig:
     rerank_device: str = ""
     rerank_batch_size: int = 8
     rerank_max_length: int = 512
+    tool_timeout: float = 15.0
+    search_timeout: float = 12.0
     rerank_timeout: float = 8.0
     rerank_enabled: bool = True
     query_rewrite_enabled: bool = True
@@ -108,6 +112,8 @@ class AgentConfig:
             "candidates_per_search",
             "rerank_limit",
             "rerank_timeout",
+            "tool_timeout",
+            "search_timeout",
             "rerank_batch_size",
             "rerank_max_length",
             "context_chunks",
@@ -172,6 +178,12 @@ class AgentConfig:
                     os.getenv("AGENT_RERANK_BATCH_SIZE", str(profile.get("rerank_batch_size", 8)))
                 ),
                 rerank_max_length=int(os.getenv("AGENT_RERANK_MAX_LENGTH", "512")),
+                tool_timeout=float(os.getenv(
+                    "AGENT_TOOL_TIMEOUT", str(profile.get("tool_timeout", 15))
+                )),
+                search_timeout=float(os.getenv(
+                    "AGENT_SEARCH_TIMEOUT", str(profile.get("search_timeout", 12))
+                )),
                 rerank_timeout=float(os.getenv(
                     "AGENT_RERANK_TIMEOUT", str(profile.get("rerank_timeout", 8))
                 )),
