@@ -10,6 +10,7 @@ from langgraph.graph import END, START, StateGraph
 from agent.clients.llm import parse_json_content
 from agent.conversation import history_records, validate_conversation
 from agent.evidence import dependency_evidence, snapshot_evidence
+from agent.execution import reads
 from agent.leave_flow import run_leave
 from agent.leave_preparation import prepare_leave
 from agent.presentation import render_list, unavailable_text
@@ -135,7 +136,7 @@ def build_graph(agent, checkpointer, deadline: Deadline):
 
     def stop_answer(state, content, status="insufficient_context"):
         intent = state.get("prepared", {}).get("intent", "documents")
-        basis = "tools" if intent in {"team", "jira", "leave"} else intent
+        basis = "tools" if intent in {"team", "jira", "leave", "onboarding", "synthesis"} else intent
         return AgentAnswer(content=content, status=status, sources=[], basis=basis).model_dump()
 
     def prepare_query(state):
@@ -522,8 +523,21 @@ def build_graph(agent, checkpointer, deadline: Deadline):
 
         def guarded(state, run=node, node_name=name):
             try:
+                if node_name in {
+                    "understand_request", "prepare", "rewrite_query", "review_evidence",
+                    "team_read", "onboarding_read", "jira_read", "tool_generate",
+                    "conversation_generate", "retrieve", "rerank", "context", "generate",
+                }:
+                    # Read nodes may outlive their wait, but hold their bounded slot.
+                    maximum = cfg.rerank_timeout if node_name == "rerank" else None
+                    return reads.run(lambda: run(state), deadline, maximum)
                 return run(state)
             except AgentError as error:
+                if node_name == "rerank" and error.code in {
+                    "AGENT_TIMEOUT", "MODEL_UNAVAILABLE", "AGENT_BUSY", "AGENT_CONFIGURATION_ERROR",
+                }:
+                    return {"selected": state["candidates"][:cfg.context_chunks]}
+
                 if len(state.get("tasks", [])) < 2 or node_name == "finish_task":
                     raise
                 return {
