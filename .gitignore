@@ -40,3 +40,5 @@ pgdata/
 Thumbs.db
 *.swp
 *.swo
+
+/.playwright-mcp/
