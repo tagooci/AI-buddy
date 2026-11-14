@@ -134,7 +134,19 @@ class LeaveRequest(StrictModel):
     limit: int = Field(default=20, ge=1, le=50)
 
 
-class RequestTask(StrictModel):
+ToolName = Literal[
+    "get_my_team", "read_jira", "search_documents", "read_conversation",
+    "manage_leave", "read_onboarding",
+]
+
+
+class PlannedRead(StrictModel):
+    tool: ToolName | None = None
+    jira: JiraRequest | None = None
+    search_query: str = Field(default="", max_length=2000)
+
+
+class RequestTask(PlannedRead):
     mode: Literal["read", "synthesize"] = "read"
     depends_on: list[int] = Field(default_factory=list, max_length=5)
     response_kind: Literal["facts", "list"] = "facts"
@@ -142,7 +154,7 @@ class RequestTask(StrictModel):
     required_facts: list[str] = Field(min_length=1, max_length=8)
 
 
-class UnderstoodRequest(StrictModel):
+class UnderstoodRequest(PlannedRead):
     response_kind: Literal["facts", "list"] = "facts"
     question: str = Field(min_length=1, max_length=2000)
     required_facts: list[str] = Field(min_length=1, max_length=8)
@@ -164,10 +176,7 @@ class UnderstoodRequest(StrictModel):
 
 class ToolSelection(StrictModel):
     search_query: str = Field(default="", max_length=2000)
-    tool: Literal[
-        "get_my_team", "read_jira", "search_documents", "read_conversation", "manage_leave",
-        "read_onboarding"
-    ]
+    tool: ToolName
     jira: JiraRequest = Field(default_factory=JiraRequest)
     needs_clarification: bool = False
     clarification: str = Field(default="", max_length=1000)

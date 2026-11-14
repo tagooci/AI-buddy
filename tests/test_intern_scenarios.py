@@ -40,22 +40,23 @@ def test_scenario_synthesizes_real_step_records(monkeypatch, scenario):
     }}]
     tasks = [
         RequestTask(question="Мои задачи" if first_task else "Мой прогресс",
-                    required_facts=["текущее состояние"], response_kind="list"),
-        RequestTask(question="Моя команда", required_facts=["наставник"], response_kind="list"),
+                    required_facts=["текущее состояние"], response_kind="list",
+                    tool="read_jira" if first_task else "read_onboarding"),
+        RequestTask(question="Моя команда", required_facts=["наставник"],
+                    tool="get_my_team", response_kind="list"),
         RequestTask(question="План работы" if first_task else "Повестка встречи",
                     required_facts=["следующие шаги"], mode="synthesize", depends_on=[0, 1]),
     ]
     expected_ids = {"step0_J1", "step0_J2", "step1_T1"} if first_task else {
         "step0_A1", "step1_T1",
     }
-    selected = iter(["read_jira" if first_task else "read_onboarding", "get_my_team"])
 
     def model(prompt, payload, schema, deadline):
         if schema is UnderstoodRequest:
             return UnderstoodRequest(question="Помоги подготовиться", required_facts=["план"],
                                      tasks=tasks)
         if schema is ToolSelection:
-            return ToolSelection(tool=next(selected))
+            raise AssertionError("Independent reads should use the planner's selection")
         if schema is GenerationResult:
             records = payload["RECORDS"]
             assert {r["id"] for r in records} == expected_ids
@@ -124,3 +125,34 @@ def test_onboarding_reads_only_current_user(monkeypatch):
                     session.delete(profile)
             session.commit()
         engine.dispose()
+
+
+def test_compact_evidence_keeps_completed_and_pending_facts_without_transport_metadata():
+    from copy import deepcopy
+
+    from agent.evidence import model_records
+    records = [{"id": "A1", "kind": "onboarding", "data": {
+        "configured": True, "completed": 1, "total": 2,
+        "items": [
+            {"id": "first", "title": "Доступы", "track": "adaptation", "completed": True},
+            {"id": "second", "title": "Ревью", "track": "backend", "completed": False},
+        ],
+    }}]
+    before = deepcopy(records)
+    compact = model_records(records)
+    assert compact[0]["data"]["completed_items"] == [{"title": "Доступы", "track": "adaptation"}]
+    assert compact[0]["data"]["pending_items"] == [{"title": "Ревью", "track": "backend"}]
+    assert records == before
+
+
+def test_document_evidence_keeps_distinct_source_ids_across_steps():
+    from agent.evidence import dependency_evidence, snapshot_evidence
+    evidence = []
+    for name in ["guide-a", "guide-b"]:
+        evidence.append(snapshot_evidence({
+            "records": [{"id": "S1", "content": name}],
+            "sources": {"S1": {"title": name}},
+        }))
+    result = dependency_evidence({"task": {"depends_on": [0, 1]}, "task_evidence": evidence})
+    assert [r["id"] for r in result] == ["step0_S1", "step1_S1"]
+    assert [r["source"]["title"] for r in result] == ["guide-a", "guide-b"]

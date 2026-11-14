@@ -21,3 +21,39 @@ def dependency_evidence(state):
         for record in evidence[index]:
             records.append({**record, "id": f"step{index}_{record['id']}"})
     return records
+
+
+def model_records(records):
+    """Remove transport metadata, preserving facts and explicit completeness boundaries."""
+    output = []
+    for record in records:
+        data = record.get("data", {})
+        kind = record.get("kind")
+        if kind == "onboarding" and data.get("configured"):
+            data = {
+                key: data[key] for key in
+                ("configured", "started_on", "total", "completed", "limitations") if key in data
+            } | {
+                "completed_items": [
+                    {"title": item["title"], "track": item["track"]}
+                    for item in record["data"]["items"] if item["completed"]
+                ],
+                "pending_items": [
+                    {"title": item["title"], "track": item["track"]}
+                    for item in record["data"]["items"] if not item["completed"]
+                ],
+            }
+        elif kind == "jira_task":
+            data = {key: value for key, value in data.items()
+                    if key not in {"id", "url", "created_at", "updated_at"}
+                    and value is not None and value != []}
+        elif kind == "team":
+            data = {"teams": [{
+                key: value for key, value in team.items()
+                if key not in {"description", "channel_url"}
+            } for team in data.get("teams", [])]}
+        elif kind == "document":
+            data = {key: value for key, value in data.items()
+                    if key not in {"id", "url", "document_path"}}
+        output.append({"id": record["id"], "kind": kind, "data": data})
+    return output

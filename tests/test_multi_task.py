@@ -171,3 +171,48 @@ def test_dependency_plan_rejects_cycles_and_missing_tasks():
                 tasks=[RequestTask(question="Шаг", required_facts=["данные"],
                                    depends_on=dependencies)],
             )
+
+
+def test_partial_synthesis_uses_available_evidence_and_reports_missing_steps():
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from agent.graph import build_graph, drive_graph
+    from agent.schemas import Deadline
+
+    tasks = [
+        RequestTask(question="Мои задачи", required_facts=["задачи"]),
+        RequestTask(question="Моя команда", required_facts=["наставник"]),
+        RequestTask(question="Повестка", required_facts=["план"], mode="synthesize",
+                    depends_on=[0, 1]),
+    ]
+    llm = Mock()
+    def synthesize(prompt, payload, schema, deadline):
+        assert payload["missing_dependencies"] == ["Мои задачи"]
+        assert [r["id"] for r in payload["RECORDS"]] == ["step1_T1"]
+        return GenerationResult(content="Обсудите план с Анной. Jira недоступна.",
+                                status="answered", source_ids=["step1_T1"])
+    llm.structured.side_effect = synthesize
+    cfg = AgentConfig(
+        database_url="postgresql://unused", llm_base_url="http://localhost/v1",
+        llm_model="test", embedding_base_url="http://localhost/v1",
+        embedding_model="test", embedding_dimensions=2,
+    )
+    graph = build_graph(Agent(cfg, llm=llm, connect=lambda: None),
+                        InMemorySaver(), Deadline.after(5))
+    results = [
+        {"content": "Jira недоступна", "status": "insufficient_context",
+         "sources": [], "basis": "tools"},
+        {"content": "Анна — наставник", "status": "answered", "sources": [], "basis": "tools"},
+    ]
+    graph.update_state(
+        {"configurable": {"thread_id": "partial-synthesis"}},
+        {"question": "Повестка", "history": [], "task": tasks[2].model_dump(),
+         "tasks": [t.model_dump() for t in tasks], "task_index": 2, "results": results,
+         "task_evidence": [[], [{"id": "T1", "kind": "team", "data": {
+             "teams": [{"name": "Платформа", "members": [{"name": "Анна"}]}]}}]]},
+        as_node="understand_request",
+    )
+    answer = drive_graph(graph, "partial-synthesis", "", [])
+    assert "Обсудите план" in answer.content
+    assert "Jira недоступна" in answer.content
+    llm.structured.assert_called_once()

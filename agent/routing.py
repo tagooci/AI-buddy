@@ -87,18 +87,26 @@ def understand(question, history, llm, config, deadline, *, runtime=None):
 
 
 def select_tool(question, history, llm, deadline, *, task=None, feedback=None, attempted=None):
-    result = llm.structured(
-        ROUTING_PROMPT,
-        {
-            "task": task or {"question": question},
-            "history": [HistoryMessage.model_validate(h).model_dump() for h in history],
-            "tools": TOOL_CATALOG,
-            "previous_tools": attempted or [],
-            "feedback": feedback,
-        },
-        ToolSelection,
-        deadline,
-    )
+    # An independent read can be selected by the same call that decomposed the request.
+    # Dependent arguments and source-reselection still receive current evidence.
+    if task and task.get("tool") and not task.get("depends_on") and not attempted:
+        result = ToolSelection(
+            tool=task["tool"], jira=task.get("jira") or {},
+            search_query=task.get("search_query", ""),
+        )
+    else:
+        result = llm.structured(
+            ROUTING_PROMPT,
+            {
+                "task": task or {"question": question},
+                "history": [HistoryMessage.model_validate(h).model_dump() for h in history],
+                "tools": TOOL_CATALOG,
+                "previous_tools": attempted or [],
+                "feedback": feedback,
+            },
+            ToolSelection,
+            deadline,
+        )
     require_clarification_text(result)
     return PreparedQuery(
         query=(result.search_query.strip() or (task or {}).get("question", question))[:2000],
