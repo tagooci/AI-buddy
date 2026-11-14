@@ -9,14 +9,6 @@ export function Sidebar({ onHelp }: { onHelp?: (text: string) => void }) {
   const [open, setOpen] = useState<Record<number, boolean>>({});
   const [expanded, setExpanded] = useState<string | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [hidden, setHidden] = useState<Record<number, string[]>>(() => {
-    try { const value = JSON.parse(localStorage.getItem('adaptation-hidden') || '{}');
-      return value && typeof value === 'object' && !Array.isArray(value)
-        && Object.values(value).every(ids => Array.isArray(ids) && ids.every(id => typeof id === 'string')) ? value : {};
-    } catch { return {}; }
-  });
-  useEffect(() => { try { localStorage.setItem('adaptation-hidden', JSON.stringify(hidden)); } catch { /* Optional preference. */ } }, [hidden]);
-  const [undo, setUndo] = useState<{ id: string; completed: boolean } | null>(null);
   useEffect(() => {
     void store.refresh();
     const refresh = () => { if (document.visibilityState === 'visible') void store.refresh(); };
@@ -27,13 +19,14 @@ export function Sidebar({ onHelp }: { onHelp?: (text: string) => void }) {
     return () => { store.stop(); clearInterval(timer); window.removeEventListener('focus', refresh);
       window.removeEventListener('online', refresh); document.removeEventListener('visibilitychange', refresh); };
   }, [store]);
-  useEffect(() => { if (!undo) return; const timer = setTimeout(() => setUndo(null), 8000); return () => clearTimeout(timer); }, [undo]);
   const stages = data ? [...new Set(data.items.map(task => task.stage))].sort((a, b) => a - b) : [];
+  const isStageOpen = (stage: number) => open[stage] ?? (stage === data?.current_stage ||
+    (stage < (data?.current_stage ?? 0) && !!data?.items.some(task => task.stage === stage && !task.completed)));
+  const fullPlanOpen = stages.length > 0 && stages.every(isStageOpen);
   const change = async (id: string, completed: boolean) => {
     const task = data?.items.find(item => item.id === id);
     if (task) setOpen(value => ({ ...value, [task.stage]: true }));
     await store.update(id, completed);
-    if (!store.getSnapshot().errors[id]) setUndo({ id, completed: !completed });
   };
   return <aside className={`sidebar${mobileOpen ? ' adaptation-open' : ''}`} aria-label="Адаптация">
     <nav className="section-tabs" aria-label="Разделы">
@@ -55,18 +48,15 @@ export function Sidebar({ onHelp }: { onHelp?: (text: string) => void }) {
       </section>
       {loading && <p role="status"><LoaderCircle size={16} className="spin" /> Загружаем план…</p>}
       {error && <div role="alert" className="error-banner"><p>{error}</p><button onClick={() => void store.refresh()}>Повторить</button></div>}
-      {undo && <div className="checklist-notice" role="status">Отметка сохранена. <button className="text-button" onClick={() => {
-        void store.update(undo.id, undo.completed); setUndo(null);
-      }}>Отменить</button></div>}
       {data && <section className="checklist" aria-label="Этапы адаптации">
-        <div className="section-heading"><h2>Этапы</h2><button className="text-button" onClick={() => {
-          setOpen(Object.fromEntries(stages.map(stage => [stage, true]))); setHidden({});
-        }}>Показать весь план</button></div>
+        <div className="section-heading"><h2>Этапы</h2><button className="text-button plan-toggle" aria-expanded={fullPlanOpen} onClick={() => {
+          setOpen(Object.fromEntries(stages.map(stage => [stage, !fullPlanOpen])));
+        }}>{fullPlanOpen ? 'Скрыть весь план' : 'Показать весь план'}</button></div>
         {data.progress.completed === data.progress.total && <p role="status">Все пункты выполнены. Адаптация завершена!</p>}
         {stages.map(stage => {
           const tasks = data.items.filter(task => task.stage === stage);
           const completed = tasks.filter(task => task.completed).length;
-          const isOpen = open[stage] ?? (stage === data.current_stage || (stage < data.current_stage && completed < tasks.length));
+          const isOpen = isStageOpen(stage);
           return <section className="checklist-stage" key={stage}>
             <button className="stage-heading" aria-expanded={isOpen} aria-controls={`stage-${stage}`}
               onClick={() => setOpen(value => ({ ...value, [stage]: !isOpen }))}>
@@ -75,11 +65,7 @@ export function Sidebar({ onHelp }: { onHelp?: (text: string) => void }) {
             </button>
             <div id={`stage-${stage}`} hidden={!isOpen}>
               {completed === tasks.length && <p className="stage-note">Этап выполнен.</p>}
-              {completed > 0 && <button className="text-button stage-filter" onClick={() => setHidden(value => ({ ...value,
-                [stage]: value[stage]?.length ? [] : tasks.filter(task => task.completed).map(task => task.id) }))}>
-                {hidden[stage]?.length ? 'Показать' : 'Скрыть'} выполненные · {completed}
-              </button>}
-              <ul className="checklist-items">{tasks.filter(task => !task.completed || !hidden[stage]?.includes(task.id)).map(task => <li key={task.id}>
+              <ul className="checklist-items">{tasks.map(task => <li key={task.id}>
                 <div className={`checklist-item${task.completed ? ' checklist-item-completed' : ''}`}>
                   <input type="checkbox" className="checkbox" checked={task.completed} disabled={pending.includes(task.id)}
                     aria-label={`${task.completed ? 'Снять отметку' : 'Выполнить'}: ${task.title}`}
