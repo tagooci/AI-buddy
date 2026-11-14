@@ -35,6 +35,7 @@ class Agent:
         user_id: UUID | None = None,
         team_session_factory: Callable | None = None,
         jira_factory: Callable | None = None,
+        github_reader: Callable | None = None,
         leave_store=None,
         trusted_leave_action: dict | None = None,
         operation_id: UUID | None = None,
@@ -47,6 +48,7 @@ class Agent:
         self.user_id = user_id
         self.team_session_factory = team_session_factory
         self.jira_factory = jira_factory
+        self.github_reader = github_reader
         self.config = config
         self.connect = connect or connection_factory(config)
         self.llm = llm or LLMClient(config)

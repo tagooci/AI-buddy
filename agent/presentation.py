@@ -46,6 +46,7 @@ def unavailable_text(intent):
     subject = {
         "team": "состав команды",
         "jira": "данные о задачах",
+        "github": "данные о pull request",
         "leave": "данные о заявках",
         "documents": "сведения из базы знаний",
     }.get(intent, "эту часть ответа")

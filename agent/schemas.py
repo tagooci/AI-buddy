@@ -149,10 +149,17 @@ class UnderstoodRequest(StrictModel):
     clarification: str = Field(default="", max_length=1000)
 
 
+class GitHubRequest(StrictModel):
+    action: Literal["latest", "list"] = "latest"
+    repository: str = Field(default="", max_length=255)
+    number: int | None = Field(default=None, ge=1, le=2_147_483_647)
+
+
 class ToolSelection(StrictModel):
     tool: Literal[
-        "get_my_team", "read_jira", "search_documents", "read_conversation", "manage_leave"
+        "get_my_team", "read_jira", "read_github", "search_documents", "read_conversation", "manage_leave"
     ]
+    github: GitHubRequest = Field(default_factory=GitHubRequest)
     jira: JiraRequest = Field(default_factory=JiraRequest)
     needs_clarification: bool = False
     clarification: str = Field(default="", max_length=1000)
@@ -170,7 +177,8 @@ class SearchQuery(StrictModel):
 
 class PreparedQuery(StrictModel):
     leave: LeaveRequest = Field(default_factory=LeaveRequest)
-    intent: Literal["documents", "conversation", "team", "jira", "leave"] = "documents"
+    intent: Literal["documents", "conversation", "team", "jira", "github", "leave"] = "documents"
+    github: GitHubRequest = Field(default_factory=GitHubRequest)
     jira: JiraRequest = Field(default_factory=JiraRequest)
     query: str = Field(min_length=1, max_length=2000)
     needs_clarification: bool = False

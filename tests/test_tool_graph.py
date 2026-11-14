@@ -231,3 +231,111 @@ def test_missing_jira_credentials_are_an_explicit_configuration_error(tool_agent
     assert all(
         call.args[2] is not GenerationResult for call in tool_agent.llm.structured.call_args_list
     )
+
+
+def test_github_latest_reports_closed_pr_and_links(tool_agent, semantic_model, monkeypatch):
+    from agent.tools import github
+
+    agent = tool_agent
+    semantic_model(agent, "read_github")
+    agent.github_reader = lambda request, budget: github.read_github_for_demo_user(
+        agent.user_id, agent.user_id, request, budget
+    )
+    monkeypatch.setenv("GITHUB_DEMO_REPOSITORY", "example/notes")
+    monkeypatch.setenv("GITHUB_DEMO_AUTHOR", "Intern")
+    base = "/repos/example/notes"
+    responses = {
+        f"{base}/pulls": [
+            {"number": 4, "user": {"login": "other"}},
+            {"number": 3, "user": {"login": "intern"}},
+        ],
+        f"{base}/pulls/3": {"title": "Search notes", "state": "closed", "merged": False},
+        f"{base}/pulls/3/reviews": [],
+        f"{base}/pulls/3/comments": [],
+        f"{base}/issues/3/comments": [
+            {"id": 42, "user": {"login": "reviewer"}, "body": "Закрываю как дубликат."},
+        ],
+    }
+    read = Mock(side_effect=lambda path, deadline, **params: responses[path])
+    monkeypatch.setattr(github, "_read", read)
+
+    result = validate_answer(agent.answer("Посмотри мой последний PR", []))
+
+    assert read.call_args_list[0].kwargs["state"] == "all"
+    assert read.call_args_list[0].kwargs["sort"] == "created"
+    assert "закрыт без слияния" in result.content
+    assert "Закрываю как дубликат" in result.content
+    assert result.sources[-1].url == "https://github.com/example/notes/pull/3#issuecomment-42"
+
+
+@pytest.mark.parametrize(
+    ("states", "expected"),
+    [
+        (["APPROVED"], "получено одобрение, PR открыт"),
+        (["APPROVED", "CHANGES_REQUESTED"], "запрошены правки"),
+        (["CHANGES_REQUESTED", "APPROVED", "COMMENTED"], "получено одобрение, PR открыт"),
+        (["APPROVED", "DISMISSED"], "открыт, решения по ревью нет"),
+    ],
+)
+def test_github_review_decisions(states, expected):
+    from agent.tools.github import _status
+
+    pr = {"state": "open", "draft": False, "merged": False}
+    reviews = [{"state": state, "user": {"login": "reviewer"}} for state in states]
+
+    assert _status(pr, reviews) == expected
+
+
+@pytest.mark.parametrize(
+    ("question", "number"),
+    [
+        ("Посмотри мой последний PR по сервису заметок", None),
+        ("Что написал ревьюер в GitHub PR #2 по сервису заметок?", 2),
+    ],
+)
+def test_github_explicit_request_overrides_number_from_history(tool_agent, question, number):
+    from agent.schemas import AgentAnswer, GitHubRequest, ToolSelection, UnderstoodRequest
+
+    agent = tool_agent
+
+    def respond(prompt, payload, schema, deadline):
+        if schema is UnderstoodRequest:
+            return UnderstoodRequest(question="Покажи PR #1", required_facts=["Статус"])
+        assert schema is ToolSelection
+        return ToolSelection(tool="read_github", github=GitHubRequest(number=1))
+
+    agent.llm.structured.side_effect = respond
+    agent.github_reader = Mock(
+        return_value=AgentAnswer(content="Последний PR", status="answered", sources=[], basis="tools")
+    )
+
+    agent.answer(question, [])
+
+    assert agent.github_reader.call_args.args[0].number == number
+
+
+
+def test_github_lists_all_demo_user_prs(tool_agent, semantic_model, monkeypatch):
+    from agent.tools import github
+
+    agent = tool_agent
+    semantic_model(agent, "read_github")
+    agent.github_reader = lambda request, budget: github.read_github_for_demo_user(
+        agent.user_id, agent.user_id, request, budget
+    )
+    monkeypatch.setenv("GITHUB_DEMO_REPOSITORY", "example/notes")
+    monkeypatch.setenv("GITHUB_DEMO_AUTHOR", "intern")
+    pulls = [
+        {"number": number, "title": f"Notes {number}", "draft": False,
+         "state": "closed" if number == 3 else "open", "user": {"login": author}}
+        for number, author in [(4, "other"), (3, "intern"), (2, "intern"), (1, "intern")]
+    ]
+    responses = {"/repos/example/notes/pulls": pulls, "/repos/example/notes/pulls/3": {"merged": False}}
+    read = Mock(side_effect=lambda path, deadline, **params: responses[path])
+    monkeypatch.setattr(github, "_read", read)
+
+    result = validate_answer(agent.answer("какие у меня есть PR?", []))
+
+    assert [source.url.rsplit("/", 1)[1] for source in result.sources] == ["3", "2", "1"]
+    assert "закрыт без слияния" in result.content
+    assert read.call_count == 2

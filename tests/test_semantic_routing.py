@@ -138,6 +138,7 @@ def test_indirect_people_question_uses_tool_descriptions(scenario):
         "get_my_team",
         "manage_leave",
         "read_jira",
+        "read_github",
         "search_documents",
         "read_conversation",
     }

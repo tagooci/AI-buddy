@@ -12,6 +12,7 @@ from agent.leave_store import LeaveStore
 from agent.schemas import Deadline
 from agent.service import Agent
 from agent.tool_results import jira_for_demo_user
+from agent.tools.github import read_github_for_demo_user
 from app.errors import ApiError
 from app.extensions import db
 from app.models import MessageRequest
@@ -66,6 +67,9 @@ def _worker(app, pending):
                     operation_id=pending.message_id,
                     trusted_leave_action=leave_action,
                     leave_store=LeaveStore(_database_engine(cfg.database_url)),
+                    github_reader=lambda request, budget: read_github_for_demo_user(
+                        run_user_id, demo_user_id, request, budget
+                    ),
                     jira_factory=lambda budget: jira_for_demo_user(
                         run_user_id, demo_user_id, budget
                     ),

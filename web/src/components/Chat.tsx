@@ -133,7 +133,9 @@ function ChatMessage({ message, onRetry, onLeaveDecision, onDeleteDraft, onEditD
       {message.sources.map((source, index) => <SourceLink key={`${source.url}-${index}`} source={source} />)}
     </div>}
     {message.role === 'user' && message.status === 'failed' && <div className="message-failed">
-      <span>Не удалось получить ответ</span>
+      <span>{message.error_code === 'GITHUB_RATE_LIMIT'
+        ? 'GitHub ограничил запросы. Попробуйте позже.'
+        : 'Не удалось получить ответ'}</span>
       <button className="text-button" disabled={!onRetry} onClick={() => onRetry?.(message.id)}><RefreshCw size={14} />Повторить</button>
     </div>}
   </article>;
