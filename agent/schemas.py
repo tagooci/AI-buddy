@@ -10,7 +10,7 @@ from time import monotonic
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.engine import Connection
 
 from contracts.agent import AgentAnswer, AgentError, AgentSource, HistoryMessage
@@ -135,6 +135,7 @@ class LeaveRequest(StrictModel):
 
 
 class RequestTask(StrictModel):
+    depends_on: list[int] = Field(default_factory=list, max_length=5)
     response_kind: Literal["facts", "list"] = "facts"
     question: str = Field(min_length=1, max_length=2000)
     required_facts: list[str] = Field(min_length=1, max_length=8)
@@ -147,6 +148,15 @@ class UnderstoodRequest(StrictModel):
     tasks: list[RequestTask] = Field(default_factory=list, max_length=6)
     needs_clarification: bool = False
     clarification: str = Field(default="", max_length=1000)
+
+    @model_validator(mode="after")
+    def validate_dependencies(self):
+        for index, task in enumerate(self.tasks):
+            if len(set(task.depends_on)) != len(task.depends_on) or any(
+                dependency < 0 or dependency >= index for dependency in task.depends_on
+            ):
+                raise ValueError("Task dependencies must reference distinct earlier task indexes.")
+        return self
 
 
 class ToolSelection(StrictModel):

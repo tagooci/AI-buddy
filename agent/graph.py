@@ -130,6 +130,17 @@ def build_graph(agent, checkpointer, deadline: Deadline):
         return AgentAnswer(content=content, status=status, sources=[], basis=basis).model_dump()
 
     def prepare_query(state):
+        dependencies = state.get("task", {}).get("depends_on", [])
+        results = state.get("results", [])
+        unavailable = [i for i in dependencies
+                       if i >= len(results) or results[i]["status"] != "answered"]
+        if unavailable:
+            questions = [state["tasks"][i]["question"] for i in unavailable]
+            return {"answer": stop_answer(
+                state,
+                f'Для шага «{current_question(state)}» пока не хватает результата: '
+                + "; ".join(questions) + ". Остальные независимые части обработаны отдельно.",
+            )}
         history = select_history([HistoryMessage(**h) for h in state["history"]], cfg)
         attempted = state.get("attempted_tools", [])
         prepared = prepare(
@@ -144,6 +155,9 @@ def build_graph(agent, checkpointer, deadline: Deadline):
                     **getattr(agent, "dialogue_context", {}),
                     "records": state.get("entity_records", []),
                     "prior_results": state.get("results", []),
+                    "dependency_results": [
+                        {"task_index": i, **results[i]} for i in dependencies
+                    ],
                 },
             },
             feedback=state.get("assessment"),
