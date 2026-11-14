@@ -1,9 +1,9 @@
 """Recover bounded entity references from successful prior tool reads, never answer prose."""
 
-from sqlalchemy import text
+from sqlalchemy import DateTime, bindparam, text
 
 
-def load_entities(connect, user_id, before):
+def load_entities(connect, user_id, before, *, reset_at=None):
     entities = []
     references = []
     with connect() as conn:
@@ -16,9 +16,10 @@ def load_entities(connect, user_id, before):
               WHERE thread_id = r.id::text ORDER BY checkpoint_id DESC LIMIT 1) c ON true
             WHERE r.user_id = :user_id AND m.created_at <
               (SELECT created_at FROM messages WHERE id = :before)
+              AND (CAST(:reset_at AS timestamptz) IS NULL OR m.created_at > :reset_at)
             ORDER BY m.created_at DESC LIMIT 10
-        """),
-            {"user_id": user_id, "before": before},
+        """).bindparams(bindparam("reset_at", type_=DateTime(timezone=True))),
+            {"user_id": user_id, "before": before, "reset_at": reset_at},
         ).mappings()
         from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 

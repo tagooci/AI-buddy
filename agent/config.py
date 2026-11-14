@@ -2,13 +2,47 @@
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass, field
 from functools import lru_cache
 from math import isfinite
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from agent.schemas import AgentError, ConnectionFactory
+
+_PROFILE_SETTINGS = {
+    "rerank_enabled": bool,
+    "rerank_model": str,
+    "rerank_device": str,
+    "rerank_batch_size": int,
+    "candidates_per_search": int,
+    "rerank_limit": int,
+    "context_chunks": int,
+    "context_max_chars": int,
+    "request_timeout": float,
+    "answer_timeout": float,
+}
+
+
+def _load_profile() -> dict:
+    name = os.getenv("AGENT_PROFILE", "").strip() or "medium"
+    if name not in {"weak", "medium"}:
+        raise ValueError("AGENT_PROFILE must be weak or medium.")
+    path = Path(__file__).with_name("profiles") / f"{name}.json"
+    try:
+        profile = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ValueError(f"Could not read agent profile {name}: {error}") from error
+    if not isinstance(profile, dict):
+        raise ValueError(f"Agent profile {name} must be a JSON object.")
+    for key, value in profile.items():
+        expected = _PROFILE_SETTINGS.get(key)
+        types = (int, float) if expected is float else (expected,)
+        if type(value) not in types:
+            raise ValueError(f"Invalid setting {key!r} in agent profile {name}.")
+    return profile
 
 
 @dataclass(frozen=True)
@@ -110,6 +144,7 @@ class AgentConfig:
         try:
             from app.config import get_config
 
+            profile = _load_profile()
             database_url = get_config()["DATABASE_URL"]
             if not isinstance(database_url, str):
                 database_url = database_url.render_as_string(hide_password=False)
@@ -127,22 +162,39 @@ class AgentConfig:
                 embedding_api_key=os.getenv(
                     "AGENT_EMBEDDING_API_KEY", os.getenv("AGENT_LLM_API_KEY", "")
                 ),
-                rerank_model=os.getenv("AGENT_RERANK_MODEL") or "BAAI/bge-reranker-v2-m3",
-                rerank_device=os.getenv("AGENT_RERANK_DEVICE", ""),
-                rerank_batch_size=int(os.getenv("AGENT_RERANK_BATCH_SIZE", "8")),
+                rerank_model=os.getenv("AGENT_RERANK_MODEL")
+                or profile.get("rerank_model", "BAAI/bge-reranker-v2-m3"),
+                rerank_device=os.getenv("AGENT_RERANK_DEVICE", profile.get("rerank_device", "")),
+                rerank_batch_size=int(
+                    os.getenv("AGENT_RERANK_BATCH_SIZE", str(profile.get("rerank_batch_size", 8)))
+                ),
                 rerank_max_length=int(os.getenv("AGENT_RERANK_MAX_LENGTH", "512")),
-                rerank_enabled=boolean("AGENT_RERANK_ENABLED", True),
+                rerank_enabled=boolean("AGENT_RERANK_ENABLED", profile.get("rerank_enabled", True)),
                 query_rewrite_enabled=boolean("AGENT_QUERY_REWRITE_ENABLED", True),
-                request_timeout=float(os.getenv("AGENT_REQUEST_TIMEOUT", "30")),
-                answer_timeout=float(os.getenv("AGENT_ANSWER_TIMEOUT", "90")),
+                request_timeout=float(
+                    os.getenv("AGENT_REQUEST_TIMEOUT", str(profile.get("request_timeout", 30)))
+                ),
+                answer_timeout=float(
+                    os.getenv("AGENT_ANSWER_TIMEOUT", str(profile.get("answer_timeout", 90)))
+                ),
                 ingestion_timeout=float(os.getenv("AGENT_INGESTION_TIMEOUT", "600")),
                 history_limit=int(os.getenv("AGENT_HISTORY_LIMIT") or "20"),
                 history_max_chars=int(os.getenv("AGENT_HISTORY_MAX_CHARS", "16000")),
                 query_max_chars=int(os.getenv("AGENT_QUERY_MAX_CHARS", "8000")),
-                candidates_per_search=int(os.getenv("AGENT_SEARCH_LIMIT", "20")),
-                rerank_limit=int(os.getenv("AGENT_RERANK_LIMIT", "20")),
-                context_chunks=int(os.getenv("AGENT_CONTEXT_CHUNKS", "6")),
-                context_max_chars=int(os.getenv("AGENT_CONTEXT_MAX_CHARS", "18000")),
+                candidates_per_search=int(
+                    os.getenv("AGENT_SEARCH_LIMIT", str(profile.get("candidates_per_search", 20)))
+                ),
+                rerank_limit=int(
+                    os.getenv("AGENT_RERANK_LIMIT", str(profile.get("rerank_limit", 20)))
+                ),
+                context_chunks=int(
+                    os.getenv("AGENT_CONTEXT_CHUNKS", str(profile.get("context_chunks", 6)))
+                ),
+                context_max_chars=int(
+                    os.getenv(
+                        "AGENT_CONTEXT_MAX_CHARS", str(profile.get("context_max_chars", 18000))
+                    )
+                ),
                 parent_max_chars=int(os.getenv("AGENT_PARENT_MAX_CHARS", "4500")),
                 chunk_max_chars=int(os.getenv("AGENT_CHUNK_MAX_CHARS", "2400")),
                 embedding_batch_size=int(os.getenv("AGENT_EMBEDDING_BATCH_SIZE", "16")),

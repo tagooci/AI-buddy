@@ -1,8 +1,8 @@
-import { ArrowUp, ArrowUpRight, ChevronDown, LoaderCircle, RefreshCw, Sparkles, Square, Play } from 'lucide-react';
+import { ArrowUp, ArrowUpRight, ChevronDown, LoaderCircle, RefreshCw, RotateCcw, Sparkles, Square, Play } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import type { ChatView, Message, Source, DraftValues, DraftEditorData } from '../types';
-import { chatApi } from '../api';
+import { chatApi, resetAgentContext } from '../api';
 import { DraftSelect, DraftDateTime } from './DraftFields';
 
 interface ChatProps {
@@ -155,11 +155,13 @@ function dateLabel(timestamp: string) {
 
 export function Chat({ view, onSend, onRetry, onRefresh, onLoadMore, onResume, onControl, onLeaveDecision, onDeleteDraft, onEditDraft }: ChatProps) {
   const [draft, setDraft] = useState('');
+  const [resetting, setResetting] = useState(false);
+  const [resetNotice, setResetNotice] = useState('');
   const conversation = useRef<HTMLDivElement>(null);
   const prependScroll = useRef<{ height: number; top: number } | undefined>(undefined);
   const followBottom = useRef(true);
   const busy = view.phase !== 'ready';
-  const canSend = Boolean(draft.trim()) && !view.pendingText && !view.canResume;
+  const canSend = !resetting && Boolean(draft.trim()) && !view.pendingText && !view.canResume;
   const currentRun = [...view.messages].reverse().find(m => m.role === 'user' && ['processing', 'stopping', 'paused'].includes(m.status));
   const actionLabel = canSend ? 'Отправить сообщение' : currentRun?.status === 'paused' ? 'Продолжить работу агента' : 'Остановить агента';
 
@@ -176,6 +178,7 @@ export function Chat({ view, onSend, onRetry, onRefresh, onLoadMore, onResume, o
 
   function submit(event: React.FormEvent) {
     event.preventDefault();
+    if (resetting) return;
     if (canSend) {
       if ([...draft].length > 10_000 || draft.includes('\0')) {
         void onSend(draft);
@@ -190,6 +193,19 @@ export function Chat({ view, onSend, onRetry, onRefresh, onLoadMore, onResume, o
     }
   }
 
+  async function resetContext() {
+    setResetting(true);
+    setResetNotice('');
+    try {
+      await resetAgentContext();
+      setResetNotice('Контекст сброшен');
+    } catch {
+      setResetNotice('Не удалось подтвердить сброс контекста');
+    } finally {
+      setResetting(false);
+    }
+  }
+
   return <main className="chat" aria-label="Чат с AI Buddy">
     <header className="chat-header">
       <a className="brand" href="/" aria-label="Avito AI Buddy — главная">
@@ -197,12 +213,19 @@ export function Chat({ view, onSend, onRetry, onRefresh, onLoadMore, onResume, o
         <img className="brand-wordmark" src="/ai-buddy.svg" alt="AI Buddy" width="150" height="45" />
       </a>
       <div className="chat-tools">
-      <button className="text-button" disabled={busy} onClick={() => { void onRefresh(); }} aria-label="Обновить сообщения" title="Обновить сообщения"><RefreshCw size={18} /></button>
+      <button type="button" className="context-reset"
+        disabled={busy || resetting || Boolean(currentRun) || view.canResume}
+        onClick={() => { void resetContext(); }}>
+        {resetting ? <LoaderCircle className="spin" size={16} aria-hidden="true" />
+          : <RotateCcw size={16} aria-hidden="true" />}
+        Сбросить контекст
+      </button>
       <button className="profile" disabled aria-label="Профиль пользователя">
         <span className="avatar">АС</span><ChevronDown size={16} />
       </button>
       </div>
     </header>
+    <div className="context-reset-status" role="status">{resetNotice}</div>
 
     <div className="conversation" ref={conversation} onScroll={() => {
       const element = conversation.current!;
@@ -225,7 +248,7 @@ export function Chat({ view, onSend, onRetry, onRefresh, onLoadMore, onResume, o
             <div className="date-divider">{dateLabel(message.created_at)}</div>}
           <ChatMessage message={message} onRetry={view.canResume ? undefined : onRetry}
             onLeaveDecision={onLeaveDecision} onDeleteDraft={onDeleteDraft} onEditDraft={onEditDraft} deletingDraft={view.deletingDraft}
-            disabled={busy || view.canResume || Boolean(view.deletingDraft) || Boolean(view.renamingDraft)} />
+            disabled={busy || resetting || view.canResume || Boolean(view.deletingDraft) || Boolean(view.renamingDraft)} />
         </div>)}
       </div>
       {view.pendingText && <article className="message message-user" aria-label="Отправляемый вопрос"><div className="message-body"><p>{view.pendingText}</p></div></article>}
@@ -249,7 +272,7 @@ export function Chat({ view, onSend, onRetry, onRefresh, onLoadMore, onResume, o
         onKeyDown={event => {
           if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); submit(event); }
         }} />
-      <button className="send" type="submit" disabled={!canSend && (Boolean(draft.trim()) || !currentRun || currentRun.status === 'stopping')} aria-label={actionLabel} title={actionLabel}>
+      <button className="send" type="submit" disabled={resetting || (!canSend && (Boolean(draft.trim()) || !currentRun || currentRun.status === 'stopping'))} aria-label={actionLabel} title={actionLabel}>
         {canSend || !currentRun ? <ArrowUp size={23} /> : currentRun.status === 'paused' ? <Play size={22} /> : <Square size={20} />}
       </button>
     </form>

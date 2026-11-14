@@ -37,6 +37,7 @@ include = ["app", "app.*", "agent", "agent.*", "contracts", "contracts.*"]
 namespaces = true
 
 [tool.setuptools.package-data]
+agent = ["profiles/*.json"]
 contracts = ["seed/team.json", "seed/inter_checklist.json", "seed/backend_checklist.json"]
 
 [tool.ruff]

@@ -70,6 +70,13 @@ class Chunk(db.Model):
     parent_section: Mapped[Chunk | None] = relationship(remote_side="Chunk.id")
 
 
+class AgentContextReset(db.Model):
+    __tablename__ = "agent_context_resets"
+
+    user_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    reset_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class Message(db.Model):
     __tablename__ = "messages"
     __table_args__ = (

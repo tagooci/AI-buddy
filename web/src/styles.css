@@ -82,6 +82,11 @@ a:hover { text-decoration: underline; }
 .chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 36px 40px 28px; }
 .chat-header { display: flex; align-items: center; justify-content: space-between; gap: 24px; min-height: 56px; flex-shrink: 0; }
 .chat-tools { display: flex; align-items: center; gap: 18px; }
+.context-reset { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; padding: 7px 11px; border-radius: 12px; background: #f3ecff; color: var(--link); font-size: 13px; }
+.context-reset svg { flex-shrink: 0; }
+.context-reset:hover:enabled { background: #eae0fc; }
+.context-reset:disabled { opacity: .5; }
+.context-reset-status:not(:empty) { align-self: flex-end; padding-top: 8px; color: #77717f; font-size: 13px; }
 .brand { display: inline-flex; align-items: center; gap: 10px; color: #111; min-width: 0; }
 .brand:hover { text-decoration: none; }
 .brand img { height: auto; display: block; flex-shrink: 0; }
@@ -210,6 +215,15 @@ a:hover { text-decoration: underline; }
   .progress-track { width: 100%; }
   .checklist-copy { font-size: 15px; }
   .checkbox { width: 22px; height: 22px; }
+}
+
+@media (max-width: 480px) {
+  .chat-header { gap: 8px; }
+  .chat-tools { gap: 8px; }
+  .brand { gap: 5px; }
+  .brand-avito { width: 66px; }
+  .brand-wordmark { width: 78px; }
+  .context-reset { gap: 4px; padding-inline: 6px; font-size: 12px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
