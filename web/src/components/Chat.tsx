@@ -133,13 +133,16 @@ function ChatMessage({ message, onRetry, onLeaveDecision, onDeleteDraft, onEditD
       {message.sources.map((source, index) => <SourceLink key={`${source.url}-${index}`} source={source} />)}
     </div>}
     {message.role === 'user' && message.status === 'failed' && <div className="message-failed">
-      <span>{message.error_code === 'GITHUB_RATE_LIMIT'
-        ? 'GitHub ограничил запросы. Попробуйте позже.'
-        : 'Не удалось получить ответ'}</span>
+      <span>{failedMessageText[message.error_code ?? ''] ?? 'Не удалось получить ответ'}</span>
       <button className="text-button" disabled={!onRetry} onClick={() => onRetry?.(message.id)}><RefreshCw size={14} />Повторить</button>
     </div>}
   </article>;
 }
+
+const failedMessageText: Record<string, string> = {
+  GITHUB_RATE_LIMIT: 'GitHub ограничил запросы. Попробуйте позже.',
+  GITHUB_NOT_FOUND: 'GitHub не нашёл репозиторий или PR. Проверьте номер.',
+};
 
 function draftDate(value: string) {
   // Keep the same timezone shown in the original draft preview.

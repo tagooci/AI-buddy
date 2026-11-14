@@ -26,6 +26,7 @@ from agent.schemas import (
     HistoryMessage,
     JiraRequest,
     LeaveRequest,
+    PreparedQuery,
     SearchCandidate,
 )
 from agent.search.context import build_context
@@ -40,16 +41,104 @@ from contracts.agent import TaskResult
 
 logger = logging.getLogger(__name__)
 
-PR_NUMBER = re.compile(r"\b(?:PR|пул[- ]?реквест\w*)\s*(?:#|№)?\s*([1-9][0-9]{0,9})\b", re.I)
+PR_NUMBER = re.compile(
+    r"\b(?:PR|пул[- ]?реквест\w*)\s*((?:[#№]\s*)?[1-9][0-9]{0,9}\b"
+    r"(?:\s*(?:,|и)\s*(?:[#№]\s*)?[1-9][0-9]{0,9}\b)*)",
+    re.I,
+)
+PR_NUMBER_LIST = re.compile(
+    r"\s*(?:скажи[, ]+)?(?:что\s+(?:там\s+)?с|покажи|статус)\s+"
+    r"(?:PR\s*[#№]?\s*[0-9]+)(?:\s*(?:,|и)\s*(?:PR\s*)?[#№]?\s*[0-9]+)+[?!.\s]*",
+    re.I,
+)
+PR_CHECKS = re.compile(
+    r"\b(?:CI|GitHub Actions|Ruff|провер[а-яё]*|тест[а-яё]*|линтер[а-яё]*)\b", re.I
+)
+PR_CI_QUESTION = re.compile(
+    r"\s*(?:что\s+с|как\s+там|покажи|статус)\s+(?:CI|проверками|проверки)"
+    r"\s+(?:в|для)\s+PR\s*[#№]?\s*[1-9][0-9]{0,9}[?!.\s]*",
+    re.I,
+)
+PR_ATTENTION = re.compile(
+    r"\s*какие\s+(?:мои|у\s+меня)\s+(?:PR|пул[- ]?реквесты)\s+требуют\s+внимания[?!.\s]*",
+    re.I,
+)
+PR_FAILURE_DETAILS = re.compile(
+    r"\s*(?:что\s+(?:конкретно\s+)?упало|почему\s+упал(?:о|и)?(?:\s+CI)?)"
+    r"\s+в\s+PR\s*[#№]?\s*[1-9][0-9]{0,9}[?!.\s]*",
+    re.I,
+)
+PR_ORDINAL = re.compile(
+    r"\s*(?:а\s+)?(?:кто(?:\s+и\s+когда)?\s+закрыл|что\s+(?:там\s+)?с)\s+"
+    r"(перв|втор|трет)[а-яё]+(?:\s+(?:PR|пул[- ]?реквест\w*))?"
+    r"(\s+(?:в\s+списке|из\s+списка))?[?!.\s]*",
+    re.I,
+)
 LATEST_PR = re.compile(r"\b(?:последн\w*|новейш\w*)\s+(?:мой\s+)?(?:PR|пул[- ]?реквест\w*)\b", re.I)
 
-LIST_MY_PRS = re.compile(
-    r"\bкакие\s+(?:у\s+меня\s+)?(?:есть\s+)?(?:PR|пул[- ]?реквесты)\b", re.I
-)
+LIST_MY_PRS = re.compile(r"\bкакие\s+(?:у\s+меня\s+)?(?:есть\s+)?(?:PR|пул[- ]?реквесты)\b", re.I)
 
 
 def explicit_pr_request(question):
     return PR_NUMBER.search(question) or LATEST_PR.search(question) or LIST_MY_PRS.search(question)
+
+
+def pr_numbers(question):
+    return list(
+        dict.fromkeys(
+            int(number)
+            for match in PR_NUMBER.finditer(question)
+            for number in re.findall(r"[0-9]+", match[1])
+        )
+    )
+
+
+def read_multiple_prs(reader, request, numbers, deadline):
+    results = []
+    sources = []
+    for number in numbers:
+        label = f"PR #{number}"
+        try:
+            answer = reader(
+                request.model_copy(update={"action": "latest", "number": number}), deadline
+            )
+        except AgentError as error:
+            results.append(
+                TaskResult(
+                    question=label,
+                    content=f"**{label}** — {error.message}",
+                    state="unavailable",
+                    error_code=error.code,
+                    retryable=error.retryable,
+                )
+            )
+            continue
+        sources.extend(source for source in answer.sources if source not in sources)
+        results.append(
+            TaskResult(
+                question=label,
+                content=answer.content,
+                state={
+                    "answered": "complete",
+                    "needs_clarification": "needs_input",
+                    "insufficient_context": "insufficient",
+                }[answer.status],
+            )
+        )
+    states = {result.state for result in results}
+    return AgentAnswer(
+        content="\n\n".join(result.content for result in results),
+        status=(
+            "answered"
+            if "complete" in states
+            else "needs_clarification"
+            if "needs_input" in states
+            else "insufficient_context"
+        ),
+        task_results=results,
+        sources=sources,
+        basis="tools",
+    ).model_dump()
 
 
 class RAGState(TypedDict, total=False):
@@ -97,8 +186,6 @@ def build_graph(agent, checkpointer, deadline: Deadline):
     def understand_request(state):
         action = agent.trusted_leave_action
         if action is not None:
-            from agent.schemas import PreparedQuery
-
             prepared = PreparedQuery(
                 query=state["question"][:2000],
                 intent="leave",
@@ -113,6 +200,35 @@ def build_graph(agent, checkpointer, deadline: Deadline):
         )
         question = state["question"]
         explicit_github = explicit_pr_request(question)
+        if PR_ATTENTION.fullmatch(question) or PR_FAILURE_DETAILS.fullmatch(question):
+            github = (
+                GitHubRequest(action="attention")
+                if PR_ATTENTION.fullmatch(question)
+                else GitHubRequest(failure_details=True)
+            )
+            prepared = PreparedQuery(intent="github", query=question, github=github)
+            return {"prepared": prepared.model_dump()}
+        if PR_NUMBER_LIST.fullmatch(question) or PR_CI_QUESTION.fullmatch(question):
+            prepared = PreparedQuery(intent="github", query=question)
+            return {"prepared": prepared.model_dump()}
+        ordinal = PR_ORDINAL.fullmatch(question)
+        previous = getattr(agent, "dialogue_context", {}).get("github_pr_list")
+        if ordinal and previous:
+            number = {"перв": 1, "втор": 2, "трет": 3}[ordinal[1].casefold()]
+            if ordinal[2] and number <= len(previous):
+                number = previous[number - 1]
+            elif ordinal[2]:
+                number = None
+            if number in previous:
+                prepared = PreparedQuery(
+                    intent="github", query=question, github=GitHubRequest(number=number)
+                )
+                return {"prepared": prepared.model_dump()}
+            return {
+                "answer": stop_answer(
+                    state, "Уточните номер PR, например PR #3.", "needs_clarification"
+                )
+            }
         task = understand(
             question,
             [] if explicit_github else history,
@@ -346,14 +462,33 @@ def build_graph(agent, checkpointer, deadline: Deadline):
             raise AgentError("GITHUB_CONFIGURATION_ERROR", "GitHub не настроен для этого профиля.")
         request = GitHubRequest(**state["prepared"].get("github", {}))
         question = current_question(state)
-        explicit = PR_NUMBER.search(question)
-        if explicit and int(explicit[1]) <= 2_147_483_647:
-            request = request.model_copy(update={"action": "latest", "number": int(explicit[1])})
+        numbers = pr_numbers(question)
+        if numbers:
+            if PR_CHECKS.search(question):
+                request = request.model_copy(update={"checks": True})
+            if len(numbers) > 6 or any(number > 2_147_483_647 for number in numbers):
+                return {
+                    "answer": stop_answer(
+                        state, "Укажите до шести корректных номеров PR.", "needs_clarification"
+                    )
+                }
+            if len(numbers) > 1:
+                return {"answer": read_multiple_prs(reader, request, numbers, deadline)}
+            request = request.model_copy(update={"action": "latest", "number": numbers[0]})
         elif LATEST_PR.search(question):
             request = request.model_copy(update={"action": "latest", "number": None})
-        elif LIST_MY_PRS.search(question):
+        elif request.action != "attention" and LIST_MY_PRS.search(question):
             request = request.model_copy(update={"action": "list", "number": None})
-        return {"answer": reader(request, deadline).model_dump()}
+        answer = reader(request, deadline)
+        update = {"answer": answer.model_dump()}
+        if request.action == "list" and answer.status == "answered":
+            items = [
+                int(source.url.rsplit("/", 1)[1])
+                for source in answer.sources
+                if re.fullmatch(r"https://github\.com/[^/]+/[^/]+/pull/[0-9]+", source.url)
+            ]
+            update["tool_records"] = [{"kind": "github_pr_list", "data": {"numbers": items}}]
+        return update
 
     def tool_generate(state):
         result = agent.llm.structured(
@@ -446,7 +581,7 @@ def build_graph(agent, checkpointer, deadline: Deadline):
         tasks = state.get("tasks", [])
         item = dict(state["answer"])
         error = state.get("task_error", {})
-        item["task_results"] = [
+        item["task_results"] = item.get("task_results") or [
             TaskResult(
                 question=current_question(state),
                 content=item["content"],
@@ -558,9 +693,13 @@ def build_graph(agent, checkpointer, deadline: Deadline):
         lambda s: (
             "finish_task"
             if s.get("answer")
-            else ("leave_execute" if s.get("trusted_leave") else "prepare")
+            else "leave_execute"
+            if s.get("trusted_leave")
+            else "github_read"
+            if s.get("prepared", {}).get("intent") == "github"
+            else "prepare"
         ),
-        {"finish_task": "finish_task", "prepare": "prepare", "leave_execute": "leave_execute"},
+        {name: name for name in ("finish_task", "prepare", "leave_execute", "github_read")},
     )
 
     def route(state):

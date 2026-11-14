@@ -4,15 +4,18 @@ import hashlib
 import json
 import os
 import re
+from datetime import datetime
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
+from zoneinfo import ZoneInfo
 
 from agent.schemas import AgentAnswer, AgentError, AgentSource
 
 REPOSITORY = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+")
 PAGE_SIZE = 50
 MAX_PAGES = 5
+DISPLAY_TIMEZONE = ZoneInfo("Europe/Moscow")
 
 
 def _read(path, deadline, **params):
@@ -67,8 +70,8 @@ def _pages(path, deadline, **params):
     )
 
 
-def _my_pulls(path, author, deadline):
-    for item in _pages(path, deadline, state="all", sort="created", direction="desc"):
+def _my_pulls(path, author, deadline, *, state="all"):
+    for item in _pages(path, deadline, state=state, sort="created", direction="desc"):
         if ((item.get("user") or {}).get("login") or "").casefold() == author.casefold():
             yield item
 
@@ -100,16 +103,165 @@ def _plain(value, limit):
     return re.sub(r"([\\`*_{}\[\]<>()#+.!|~>-])", r"\\\1", value)
 
 
-def _source(repo, number, section, quote, anchor=""):
+def _source(repo, number, section, quote, anchor="", *, url=None):
     path = f"{repo}/pull/{number}"
     return AgentSource(
         title=f"PR #{number} · {section}",
         document_path=f"github/{path}{anchor}",
         section=section,
-        url=f"https://github.com/{path}{anchor}",
+        url=url or f"https://github.com/{path}{anchor}",
         version=hashlib.sha256(quote.encode()).hexdigest(),
         quote=quote,
     )
+
+
+CHECK_CONCLUSIONS = {
+    "success": "прошла",
+    "failure": "упала",
+    "cancelled": "отменена",
+    "skipped": "пропущена",
+    "neutral": "нейтральный результат",
+    "timed_out": "превышено время выполнения",
+    "action_required": "требуется действие",
+    "stale": "устарела",
+    "startup_failure": "ошибка запуска",
+}
+CHECK_STATES = {
+    "queued": "в очереди",
+    "requested": "в очереди",
+    "pending": "ожидает запуска",
+    "waiting": "ожидает запуска",
+    "in_progress": "выполняется",
+}
+
+
+def _check_runs(base, sha, deadline):
+    path = f"{base}/commits/{sha}/check-runs"
+    for page in range(1, MAX_PAGES + 1):
+        payload = _read(path, deadline, filter="latest", per_page=PAGE_SIZE, page=page)
+        checks = payload["check_runs"]
+        if not isinstance(checks, list):
+            raise ValueError("Invalid check runs")
+        yield from checks
+        if len(checks) < PAGE_SIZE or page * PAGE_SIZE >= payload["total_count"]:
+            return
+    raise AgentError("GITHUB_PAGE_LIMIT", "Слишком много проверок. Откройте вкладку Checks в PR.")
+
+
+FAILED_CHECKS = {"failure", "timed_out", "action_required", "startup_failure"}
+LOG_LIMIT = 512 * 1024
+ERROR_LINE = re.compile(
+    r"^(?:[\w./ -]+:\d+(?::\d+)?:\s+[A-Z]\d{3}\b|"
+    r"\s*(?:E\s+)?[A-Za-z]*Error:\s+|FAIL: |FAILED\s+[^ (]|##\[error\])"
+)
+LOG_TOKEN = re.compile(r"(?:github_pat_|gh[pousr]_)[A-Za-z0-9_]+")
+
+
+def _head_sha(pr):
+    sha = pr["head"]["sha"]
+    if not re.fullmatch(r"[a-fA-F0-9]{40}", sha):
+        raise ValueError("Invalid commit SHA")
+    return sha
+
+
+def _failed(check):
+    return check["status"] == "completed" and check["conclusion"] in FAILED_CHECKS
+
+
+def _job_errors(base, check, deadline):
+    # Build the API path from the job ID of a GitHub Actions URL in this repository.
+    path = urlsplit(check.get("html_url") or "")
+    job = re.fullmatch(
+        re.escape(base.removeprefix("/repos")) + r"/actions/runs/\d+/job/(\d+)", path.path, re.I
+    )
+    if path.scheme != "https" or path.netloc != "github.com" or not job:
+        return []
+    request = Request(f"https://api.github.com{base}/actions/jobs/{job[1]}/logs")
+    if token := os.getenv("GITHUB_DEMO_TOKEN", "").strip():
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
+    try:
+        with urlopen(request, timeout=deadline.remaining(8)) as response:
+            raw = response.read(LOG_LIMIT + 1)
+        deadline.remaining()
+    except (URLError, OSError, AgentError):
+        return []
+    if len(raw) > LOG_LIMIT:
+        return []
+    excerpts = []
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        line = re.sub(r"^\d{4}-\d{2}-\d{2}T\S+\s+", "", line)
+        line = re.sub(r"\x1b\[[0-9;]*m", "", line).strip()
+        if ERROR_LINE.match(line):
+            line = LOG_TOKEN.sub("[скрыто]", line)
+            if line not in excerpts:
+                excerpts.append(line)
+    return [_plain(line, 300) for line in excerpts[-5:]]
+
+
+def _ci_answer(base, repo, number, pr, deadline, *, failure_details=False):
+    sha = _head_sha(pr)
+    heading = f"CI в PR #{number} · коммит {sha[:7]}"
+    lines = [f"**{_plain(heading, 120)}**"]
+    sources = [
+        _source(
+            repo, number, "Проверки", heading, url=f"https://github.com/{repo}/pull/{number}/checks"
+        )
+    ]
+    seen = set()
+    for check in _check_runs(base, sha, deadline):
+        if check["id"] in seen:
+            continue
+        seen.add(check["id"])
+        state = check["status"]
+        status = (
+            CHECK_CONCLUSIONS.get(check["conclusion"], "результат неизвестен")
+            if state == "completed"
+            else CHECK_STATES.get(state, "состояние неизвестно")
+        )
+        label = f"{check['name']} — {status}"
+        lines.append(f"- {_plain(label, 250)}")
+        if failure_details and _failed(check):
+            errors = _job_errors(base, check, deadline)
+            lines.extend(f"  - {line}" for line in errors)
+            if not errors:
+                lines.append(
+                    "  - Детали ошибки доступны в журнале задания GitHub, если он сохранился."
+                )
+        url = check.get("html_url") or ""
+        parts = urlsplit(url)
+        if parts.scheme == "https" and parts.netloc == "github.com":
+            sources.append(_source(repo, number, _plain(check["name"], 150), label, url=url))
+    if not seen:
+        lines.append("Для этого коммита GitHub не вернул запусков проверок.")
+    return AgentAnswer(
+        content="\n".join(lines[:1] + [""] + lines[1:]),
+        status="answered",
+        sources=sources,
+        basis="tools",
+    )
+
+
+def _closure_details(base, number, pr, deadline):
+    closed_at = pr.get("closed_at")
+    if not closed_at:
+        return "GitHub не указал время и автора закрытия."
+
+    date = datetime.fromisoformat(closed_at).astimezone(DISPLAY_TIMEZONE)
+    login = None
+    try:
+        for event in _pages(f"{base}/issues/{number}/events", deadline):
+            # Match the current closure when a PR has been closed and reopened before.
+            if event.get("event") == "closed" and event.get("created_at") == closed_at:
+                login = (event.get("actor") or {}).get("login")
+                break
+    except AgentError as error:
+        if error.code not in {"GITHUB_NOT_FOUND", "GITHUB_PAGE_LIMIT", "GITHUB_UNAVAILABLE"}:
+            raise
+
+    details = f"Закрыт {date:%d.%m.%Y в %H:%M:%S} МСК"
+    if login:
+        return f"{details} · {_plain(login, 100)}."
+    return f"{details}. Кто закрыл, по истории GitHub определить не удалось."
 
 
 def _list_pulls(repo, pulls, deadline):
@@ -137,6 +289,63 @@ def _list_pulls(repo, pulls, deadline):
     )
 
 
+def _attention(base, repo, author, deadline):
+    lines = ["**Ваши открытые PR, требующие внимания**", ""]
+    sources = []
+    unavailable = []
+    pulls = _my_pulls(f"{base}/pulls", author, deadline, state="open")
+    truncated = False
+    try:
+        for index, pr in enumerate(pulls):
+            if index == 20:
+                truncated = True
+                break
+            number = pr["number"]
+            if type(number) is not int or number < 1:
+                raise ValueError("Invalid PR number")
+            reasons = []
+            incomplete = False
+            try:
+                reviews = _pages(f"{base}/pulls/{number}/reviews", deadline)
+                if _status({**pr, "merged": False, "draft": False}, reviews) == "запрошены правки":
+                    reasons.append("запрошены правки")
+            except AgentError:
+                incomplete = True
+            try:
+                failed = [
+                    check["name"]
+                    for check in _check_runs(base, _head_sha(pr), deadline)
+                    if _failed(check)
+                ]
+                if failed:
+                    reasons.append(f"ошибки CI: {', '.join(dict.fromkeys(failed))}")
+            except AgentError:
+                incomplete = True
+            if incomplete:
+                unavailable.append(f"#{number}")
+            if reasons:
+                label = f"PR #{number} «{pr['title'][:150]}» — {'; '.join(reasons)}"
+                lines.append(f"- {_plain(label, 390)}")
+                sources.append(_source(repo, number, "GitHub", label))
+    except AgentError as error:
+        if error.code != "GITHUB_PAGE_LIMIT":
+            raise
+        truncated = True
+
+    if not sources:
+        lines.append("Среди проверенных PR упавших проверок и запросов правок нет.")
+    if unavailable:
+        lines.extend(["", f"Не удалось полностью проверить: {', '.join(unavailable)}."])
+    if truncated:
+        lines.extend(["", "Проверена часть открытых PR."])
+    return AgentAnswer(
+        content="\n".join(lines),
+        status="insufficient_context" if not sources and (unavailable or truncated) else "answered",
+        sources=sources,
+        basis="tools",
+    )
+
+
 def read_github_for_demo_user(user_id, demo_user_id, request, deadline):
     repo = os.getenv("GITHUB_DEMO_REPOSITORY", "").strip()
     author = os.getenv("GITHUB_DEMO_AUTHOR", "").strip()
@@ -159,6 +368,8 @@ def read_github_for_demo_user(user_id, demo_user_id, request, deadline):
     base = f"/repos/{repo}"
     try:
         number = request.number
+        if number is None and request.action == "attention":
+            return _attention(base, repo, author, deadline)
         if number is None:
             pulls = _my_pulls(f"{base}/pulls", author, deadline)
             if request.action == "list":
@@ -176,13 +387,19 @@ def read_github_for_demo_user(user_id, demo_user_id, request, deadline):
             raise ValueError("Invalid PR number")
         path = f"{base}/pulls/{number}"
         pr = _read(path, deadline)
+        if request.checks or request.failure_details:
+            return _ci_answer(
+                base, repo, number, pr, deadline, failure_details=request.failure_details
+            )
         reviews = list(_pages(f"{path}/reviews", deadline))
         inline = list(_pages(f"{path}/comments", deadline))
         discussion = list(_pages(f"{base}/issues/{number}/comments", deadline))
         status = _status(pr, reviews)
         heading = f"PR #{number} «{pr['title'][:250]}» — {status}"
         body = [f"**{_plain(heading, 360)}**"]
-        sources = [_source(repo, number, "GitHub", heading)]
+        if status == "закрыт без слияния":
+            body.append(_closure_details(base, number, pr, deadline))
+        sources = [_source(repo, number, "GitHub", "\n".join([heading, *body[1:]]))]
         groups = (
             ("Ревью", "pullrequestreview-", (r for r in reviews if r["state"] != "PENDING")),
             ("Комментарий к коду", "discussion_r", inline),

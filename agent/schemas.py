@@ -150,7 +150,9 @@ class UnderstoodRequest(StrictModel):
 
 
 class GitHubRequest(StrictModel):
-    action: Literal["latest", "list"] = "latest"
+    checks: bool = False
+    failure_details: bool = False
+    action: Literal["latest", "list", "attention"] = "latest"
     repository: str = Field(default="", max_length=255)
     number: int | None = Field(default=None, ge=1, le=2_147_483_647)
 

@@ -120,7 +120,7 @@ def serialize_message(message: Message) -> dict[str, Any]:
             .order_by(MessageRequest.created_at.desc())
             .limit(1)
         )
-        if error_code == "GITHUB_RATE_LIMIT":
+        if error_code in {"GITHUB_RATE_LIMIT", "GITHUB_NOT_FOUND"}:
             result["error_code"] = error_code
     if message.answer_details:
         result["task_results"] = message.answer_details.get("tasks", [])
