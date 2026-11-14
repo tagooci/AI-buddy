@@ -121,7 +121,7 @@ export type ChatApi = typeof chatApi;
 
 function adaptationTask(value: unknown): value is AdaptationTask {
   return object(value) && ['id', 'title', 'description', 'stage_label'].every(key => typeof value[key] === 'string')
-    && Number.isInteger(value.stage) && Number(value.stage) >= 0 && Number(value.stage) <= 4
+    && Number.isInteger(value.stage) && Number(value.stage) >= 0 && Number(value.stage) <= 5
     && typeof value.completed === 'boolean'
     && (value.completed_at === null || (typeof value.completed_at === 'string'
       && Number.isFinite(Date.parse(value.completed_at))));
@@ -132,7 +132,7 @@ function adaptation(value: unknown): value is AdaptationChecklist {
   const { completed, total, percent } = value.progress;
   return typeof value.started_on === 'string' && Number.isFinite(Date.parse(value.started_on))
     && ['intern', 'mentor'].includes(String(value.audience))
-    && Number.isInteger(value.current_stage) && Number(value.current_stage) >= 0 && Number(value.current_stage) <= 4
+    && Number.isInteger(value.current_stage) && Number(value.current_stage) >= 0 && Number(value.current_stage) <= 5
     && typeof value.current_stage_label === 'string'
     && Number.isInteger(total) && Number(total) > 0
     && Number.isInteger(completed) && Number(completed) >= 0 && Number(completed) <= Number(total)
@@ -142,9 +142,9 @@ function adaptation(value: unknown): value is AdaptationChecklist {
 }
 
 export const adaptationApi = {
-  get: () => request('/api/adaptation', adaptation),
-  update: (id: string, completed: boolean, expectedCompleted?: boolean) => request(
-    `/api/adaptation/tasks/${encodeURIComponent(id)}`, adaptation, { completed, expected_completed: expectedCompleted }, 'PATCH',
+  get: (track = "adaptation") => request(`/api/adaptation?track=${encodeURIComponent(track)}`, adaptation),
+  update: (id: string, completed: boolean, expectedCompleted?: boolean, track = "adaptation") => request(
+    `/api/adaptation/tasks/${encodeURIComponent(id)}?track=${encodeURIComponent(track)}`, adaptation, { completed, expected_completed: expectedCompleted }, 'PATCH',
   ),
   archive: (taskIds: string[]) => request('/api/adaptation/archive', adaptation, { task_ids: taskIds }, 'POST'),
 };

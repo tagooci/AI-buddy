@@ -163,7 +163,7 @@ class AdaptationTask(db.Model):
     __tablename__ = "adaptation_tasks"
     __table_args__ = (
         CheckConstraint("audience IN ('intern', 'mentor')", name="ck_adaptation_tasks_audience"),
-        CheckConstraint("stage BETWEEN 0 AND 4", name="ck_adaptation_tasks_stage"),
+        CheckConstraint("stage BETWEEN 0 AND 5", name="ck_adaptation_tasks_stage"),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -172,6 +172,7 @@ class AdaptationTask(db.Model):
     audience: Mapped[str] = mapped_column(String(16))
     stage: Mapped[int] = mapped_column()
     position: Mapped[int] = mapped_column()
+    track: Mapped[str] = mapped_column(String(16), default="adaptation", server_default="adaptation")
 
 
 class AdaptationProfile(db.Model):

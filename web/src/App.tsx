@@ -22,6 +22,6 @@ export function App() {
     };
   }, [store]);
 
-  return <div className="app-shell"><Sidebar onHelp={text => { void store.send(text); }} /><Chat view={view} onSend={store.send}
+  return <div className="app-shell"><Sidebar /><Chat view={view} onSend={store.send}
     onEditDraft={store.editDraft} onDeleteDraft={store.deleteDraft} onLeaveDecision={store.decideLeave} onControl={store.control} onRetry={store.retry} onRefresh={store.refresh} onLoadMore={store.loadMore} onResume={store.resume} /></div>;
 }

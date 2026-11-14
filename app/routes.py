@@ -16,7 +16,7 @@ api = Blueprint("api", __name__, url_prefix="/api")
 
 @api.get("/adaptation")
 def get_adaptation() -> dict[str, Any]:
-    return get_checklist(g.user_id)
+    return get_checklist(g.user_id, request.args.get("track", "adaptation"))
 
 
 @api.post("/adaptation/archive")
@@ -40,7 +40,13 @@ def patch_adaptation_task(task_id: str) -> dict[str, Any]:
         raise ApiError(
             "INVALID_REQUEST", "Ожидается только поле completed со значением true или false."
         ) from error
-    return update_checklist(g.user_id, task_id, payload.completed, payload.expected_completed)
+    return update_checklist(
+        g.user_id,
+        task_id,
+        payload.completed,
+        payload.expected_completed,
+        request.args.get("track", "adaptation"),
+    )
 
 
 @api.get("/health")

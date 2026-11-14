@@ -31,7 +31,11 @@ def scheduled_stage(start: date, today: date) -> int:
     return max((i for i, day in enumerate(starts) if day <= today), default=0)
 
 
-def _load(user_id: UUID) -> tuple[AdaptationProfile, list[AdaptationTask], dict]:
+def _load(
+    user_id: UUID, track: str = "adaptation"
+) -> tuple[AdaptationProfile, list[AdaptationTask], dict]:
+    if track not in {"adaptation", "backend"}:
+        raise ApiError("INVALID_REQUEST", "Неизвестный чек-лист.", 400)
     start = current_app.config.get("ADAPTATION_START_DATE") or utc_now().date()
     db.session.execute(
         insert(AdaptationProfile)
@@ -50,7 +54,7 @@ def _load(user_id: UUID) -> tuple[AdaptationProfile, list[AdaptationTask], dict]
     tasks = list(
         db.session.scalars(
             select(AdaptationTask)
-            .where(AdaptationTask.audience == profile.audience)
+            .where(AdaptationTask.audience == profile.audience, AdaptationTask.track == track)
             .order_by(AdaptationTask.position, AdaptationTask.id)
         )
     )
@@ -66,6 +70,19 @@ def _load(user_id: UUID) -> tuple[AdaptationProfile, list[AdaptationTask], dict]
 
 
 def _serialize(profile: AdaptationProfile, tasks: list[AdaptationTask], completions: dict) -> dict:
+    labels = (
+        STAGE_LABELS
+        if tasks[0].track == "adaptation"
+        else (
+            "1-я неделя",
+            "2-я неделя",
+            "1-й месяц",
+            "2-й месяц",
+            "3-й месяц",
+            "После 3-х месяцев",
+        )
+    )
+
     def item(task: AdaptationTask) -> dict:
         completion = completions.get(task.id)
         return {
@@ -73,7 +90,7 @@ def _serialize(profile: AdaptationProfile, tasks: list[AdaptationTask], completi
             "title": task.title,
             "description": task.description,
             "stage": task.stage,
-            "stage_label": STAGE_LABELS[task.stage],
+            "stage_label": labels[task.stage],
             "completed": completion is not None,
             "completed_at": (
                 completion.completed_at.astimezone(UTC).isoformat().replace("+00:00", "Z")
@@ -83,13 +100,24 @@ def _serialize(profile: AdaptationProfile, tasks: list[AdaptationTask], completi
         }
 
     stage = scheduled_stage(profile.started_on, utc_now().date())
+    if tasks[0].track == "backend":
+        start = profile.started_on
+        starts = (
+            start,
+            start + timedelta(days=7),
+            start + timedelta(days=14),
+            add_months(start, 1),
+            add_months(start, 2),
+            add_months(start, 3),
+        )
+        stage = max((i for i, day in enumerate(starts) if day <= utc_now().date()), default=0)
     total = len(tasks)
     completed = sum(task.id in completions for task in tasks)
     return {
         "started_on": profile.started_on.isoformat(),
         "audience": profile.audience,
         "current_stage": stage,
-        "current_stage_label": STAGE_LABELS[stage],
+        "current_stage_label": labels[stage],
         "progress": {
             "completed": completed,
             "total": total,
@@ -100,9 +128,9 @@ def _serialize(profile: AdaptationProfile, tasks: list[AdaptationTask], completi
     }
 
 
-def get_checklist(user_id: UUID) -> dict[str, Any]:
+def get_checklist(user_id: UUID, track: str = "adaptation") -> dict[str, Any]:
     try:
-        profile, tasks, completions = _load(user_id)
+        profile, tasks, completions = _load(user_id, track)
         result = _serialize(profile, tasks, completions)
         db.session.commit()
         return result
@@ -112,10 +140,14 @@ def get_checklist(user_id: UUID) -> dict[str, Any]:
 
 
 def update_checklist(
-    user_id: UUID, task_id: str, completed: bool, expected_completed: bool | None = None
+    user_id: UUID,
+    task_id: str,
+    completed: bool,
+    expected_completed: bool | None = None,
+    track: str = "adaptation",
 ) -> dict[str, Any]:
     try:
-        profile, tasks, completions = _load(user_id)
+        profile, tasks, completions = _load(user_id, track)
         task = next((task for task in tasks if task.id == task_id), None)
         if task is None:
             raise ApiError("CHECKLIST_TASK_NOT_FOUND", "Пункт чек-листа не найден.", 404)

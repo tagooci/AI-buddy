@@ -1,0 +1,321 @@
+"""Add independent Backend checklist from the provided sheet (gid=0)."""
+
+import sqlalchemy as sa
+from alembic import op
+
+revision = "0011"
+down_revision = "0010"
+branch_labels = None
+depends_on = None
+CATALOG = [
+    {
+        "id": "backend-c1b9371d75e25631",
+        "title": "Курс про Agile инструменты:",
+        "description": "1. Изучи курс Agile в Авито\n 2. Изучи Agile и Scrum в работе над проектами и продуктами. Особенности работы твоей команды предстоит выучить на практике",
+        "stage": 2,
+        "position": 1,
+        "audience": "intern",
+        "track": "backend",
+    },
+    {
+        "id": "backend-285be3921b886593",
+        "title": "Изучи микросервисную архитектура в Авито",
+        "description": "1. Пройди курс «Микросервисная архитектура в Авито»",
+        "stage": 2,
+        "position": 2,
+        "audience": "intern",
+        "track": "backend",
+    },
+    {
+        "id": "backend-5b80536635ea01b8",
+        "title": "Сниффер запросов: установи на компьютер cниффер запросов (bruno или charles), LENS для работы с kubernetes",
+        "description": "",
+        "stage": 2,
+        "position": 3,
+        "audience": "intern",
+        "track": "backend",
+    },
+    {
+        "id": "backend-d427191ee8f3ad48",
+        "title": "Изучи информацию про SPT",
+        "description": "",
+        "stage": 2,
+        "position": 4,
+        "audience": "intern",
+        "track": "backend",
+    },
+    {
+        "id": "backend-ab67c1ad46a9e21b",
+        "title": "Изучи Zero Bug Policy (ZBP)",
+        "description": "",
+        "stage": 2,
+        "position": 5,
+        "audience": "intern",
+        "track": "backend",
+    },
+    {
+        "id": "backend-d239bf5e9f91a76c",
+        "title": "Расскажи о Grafana",
+        "description": "",
+        "stage": 2,
+        "position": 6,
+        "audience": "intern",
+        "track": "backend",
+    },
+    {
+        "id": "backend-dc72a5610006ea24",
+        "title": "Изучи информации про API",
+        "description": "",
+        "stage": 2,
+        "position": 7,
+        "audience": "intern",
+        "track": "backend",
+    },
+    {
+        "id": "backend-c60079f64e290108",
+        "title": "Изучи Effective Go",
+        "description": "",
+        "stage": 2,
+        "position": 8,
+        "audience": "intern",
+        "track": "backend",
+    },
+    {
+        "id": "backend-b9d71df1155e9c92",
+        "title": "Принципы разработки Авито",
+        "description": "Изучи принципы разработки Авито",
+        "stage": 0,
+        "position": 9,
+        "audience": "intern",
+        "track": "backend",
+    },
+    {
+        "id": "backend-ea2dbf28c0a0d3b9",
+        "title": "Изучи Авито в цифрах",
+        "description": "",
+        "stage": 0,
+        "position": 10,
+        "audience": "intern",
+        "track": "backend",
+    },
+    {
+        "id": "backend-68e4e83b281565fd",
+        "title": "Настрой avito-cli",
+        "description": "",
+        "stage": 0,
+        "position": 11,
+        "audience": "intern",
+        "track": "backend",
+    },
+    {
+        "id": "backend-b58644e91c3afa57",
+        "title": "Добавь ключи в stash",
+        "description": "",
+        "stage": 0,
+        "position": 12,
+        "audience": "intern",
+        "track": "backend",
+    },
+    {
+        "id": "backend-223035037e138638",
+        "title": "Попроси руководителя или наставника добавить тебя в канал Tech-dep",
+        "description": "",
+        "stage": 0,
+        "position": 13,
+        "audience": "intern",
+        "track": "backend",
+    },
+    {
+        "id": "backend-05d38571dce4882a",
+        "title": "Расскажи о Sentry",
+        "description": "",
+        "stage": 0,
+        "position": 14,
+        "audience": "intern",
+        "track": "backend",
+    },
+    {
+        "id": "backend-dfd0acd2ed49fea2",
+        "title": "Прорешай задачи на учебной платформе, чтобы познакомиться с инструментами Авито",
+        "description": "",
+        "stage": 0,
+        "position": 15,
+        "audience": "intern",
+        "track": "backend",
+    },
+    {
+        "id": "backend-00c3ad6b8bc1b8b4",
+        "title": "Изучи Демо Tech Platform",
+        "description": "",
+        "stage": 3,
+        "position": 16,
+        "audience": "intern",
+        "track": "backend",
+    },
+    {
+        "id": "backend-7052dda654724b48",
+        "title": "Изучи документацию по нагрузочному тестированию",
+        "description": "",
+        "stage": 3,
+        "position": 17,
+        "audience": "intern",
+        "track": "backend",
+    },
+    {
+        "id": "backend-5527d317319ddc45",
+        "title": "Изучи инфомодель",
+        "description": "",
+        "stage": 3,
+        "position": 18,
+        "audience": "intern",
+        "track": "backend",
+    },
+    {
+        "id": "backend-66d33f29033bcf79",
+        "title": "Данные и хранилища Авито",
+        "description": "1. Изучи документацию по работе с базами данных в Авито",
+        "stage": 1,
+        "position": 19,
+        "audience": "intern",
+        "track": "backend",
+    },
+    {
+        "id": "backend-dd4cfceaba75f375",
+        "title": "Расскажи о Observer",
+        "description": "",
+        "stage": 1,
+        "position": 20,
+        "audience": "intern",
+        "track": "backend",
+    },
+    {
+        "id": "backend-62b549ab15c775de",
+        "title": "Изучи PaaS: дашборд, а тут мы делимся новостями",
+        "description": "",
+        "stage": 1,
+        "position": 21,
+        "audience": "intern",
+        "track": "backend",
+    },
+    {
+        "id": "backend-864b6543fb6003b0",
+        "title": "Изучи документацию по Go",
+        "description": "",
+        "stage": 1,
+        "position": 22,
+        "audience": "intern",
+        "track": "backend",
+    },
+    {
+        "id": "backend-d1a3a8e5f85af6c6",
+        "title": "Изучи профили инженеров",
+        "description": "",
+        "stage": 1,
+        "position": 23,
+        "audience": "intern",
+        "track": "backend",
+    },
+    {
+        "id": "backend-d9a80273303d50d3",
+        "title": "Расскажи о Redash",
+        "description": "",
+        "stage": 4,
+        "position": 24,
+        "audience": "intern",
+        "track": "backend",
+    },
+    {
+        "id": "backend-4c3946226a6227dd",
+        "title": 'Пройди курс "Паттерны и практики написания кода"',
+        "description": "",
+        "stage": 4,
+        "position": 25,
+        "audience": "intern",
+        "track": "backend",
+    },
+    {
+        "id": "backend-211ab485fbeb625a",
+        "title": "Найди подходящее сообщество для себя в Центре сообществ в Авито",
+        "description": "",
+        "stage": 4,
+        "position": 26,
+        "audience": "intern",
+        "track": "backend",
+    },
+    {
+        "id": "backend-5f517a36edbf1c62",
+        "title": "Познакомься с процессом Шаталити - помогает планировать свои задачи и делать так чтобы плановые работы на разных сервисах не совпадали по времени",
+        "description": "",
+        "stage": 4,
+        "position": 27,
+        "audience": "intern",
+        "track": "backend",
+    },
+    {
+        "id": "backend-922580873f17bab2",
+        "title": "Изучи книгу Язык программирования Go: Донован, Керниган",
+        "description": "",
+        "stage": 5,
+        "position": 28,
+        "audience": "intern",
+        "track": "backend",
+    },
+    {
+        "id": "backend-816937f007b725ce",
+        "title": "Изучи книгу Ричардсон Крис. Микросервисы. Паттерны разработки и рефакторинга",
+        "description": "",
+        "stage": 5,
+        "position": 29,
+        "audience": "intern",
+        "track": "backend",
+    },
+    {
+        "id": "backend-4a8db2c76f3f6c98",
+        "title": "Изучи книгу Бхаргава Адитья. Грокаем алгоритмы. Иллюстрированное пособие для программистов и любопытствующих",
+        "description": "",
+        "stage": 5,
+        "position": 30,
+        "audience": "intern",
+        "track": "backend",
+    },
+    {
+        "id": "backend-5d4827cefdbc206d",
+        "title": "Изучи книгу Клеппман Мартин Высоконагруженные приложения. Программирование, масштабирование, поддержка",
+        "description": "",
+        "stage": 5,
+        "position": 31,
+        "audience": "intern",
+        "track": "backend",
+    },
+    {
+        "id": "backend-caebe9d8e9e4d547",
+        "title": "Рекомендуемые материалы от Димы Ходакова, директора центра разработки ABS",
+        "description": "1. Уэзеролл Дэвид, Таненбаум Эндрю «Компьютерные системы и сети» (2 книги)\n 2. Кормен Томас Х., Лейзерсон Чарльз И «Алгоритмы построение и анализ»\n 3. Макконнелл Стив «Совершенный код»\n 4. Роберт Мартин «Чистый код»\n 5. Томас Дэвид, Хант Эндрю «Программист-прагматик»",
+        "stage": 5,
+        "position": 32,
+        "audience": "intern",
+        "track": "backend",
+    },
+]
+
+
+def upgrade():
+    op.add_column(
+        "adaptation_tasks",
+        sa.Column("track", sa.String(16), nullable=False, server_default="adaptation"),
+    )
+    op.drop_constraint("ck_adaptation_tasks_stage", "adaptation_tasks", type_="check")
+    op.create_check_constraint(
+        "ck_adaptation_tasks_stage", "adaptation_tasks", "stage BETWEEN 0 AND 5"
+    )
+    table = sa.table("adaptation_tasks", *[sa.column(k) for k in CATALOG[0]])
+    op.bulk_insert(table, CATALOG)
+
+
+def downgrade():
+    op.execute("DELETE FROM adaptation_tasks WHERE track='backend'")
+    op.drop_constraint("ck_adaptation_tasks_stage", "adaptation_tasks", type_="check")
+    op.create_check_constraint(
+        "ck_adaptation_tasks_stage", "adaptation_tasks", "stage BETWEEN 0 AND 4"
+    )
+    op.drop_column("adaptation_tasks", "track")
