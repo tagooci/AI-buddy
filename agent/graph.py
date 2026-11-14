@@ -27,12 +27,9 @@ from agent.schemas import (
     SearchCandidate,
 )
 from agent.search.context import build_context
-from agent.search.fusion import fuse
-from agent.search.lexical import search as lexical_search
 from agent.search.query import prepare, rewrite_query, select_history
 from agent.search.rerank import rerank
-from agent.search.semantic import ensure_index
-from agent.search.semantic import search as semantic_search
+from agent.search.retrieval import retrieve as retrieve_candidates
 from agent.tool_results import missing_jira_argument, read_jira, read_team, validate_tool_answer
 from contracts.agent import TaskResult
 
@@ -343,26 +340,11 @@ def build_graph(agent, checkpointer, deadline: Deadline):
         return {"answer": validate_tool_answer(state["raw"], state["tool_records"]).model_dump()}
 
     def retrieve(state):
-        ensure_index(agent.connect, cfg, deadline)
-        queries = list(
-            dict.fromkeys(
-                [current_question(state).strip()[:2000], state["prepared"]["query"].strip()]
-            )
-        )[: cfg.max_search_queries]
-        vectors = agent.embeddings.embed(queries, deadline)
-        rankings = []
-        for query, vector in zip(queries, vectors, strict=True):
-            rankings.extend(
-                [
-                    lexical_search(query, agent.connect, cfg, deadline),
-                    semantic_search(vector, agent.connect, cfg, deadline),
-                ]
-            )
-        return {
-            "candidates": [
-                dump_candidate(c) for c in fuse(rankings, k=cfg.rrf_k, limit=cfg.rerank_limit)
-            ]
-        }
+        candidates = retrieve_candidates(
+            [current_question(state)[:2000], state["prepared"]["query"]],
+            agent.connect, agent.embeddings, cfg, deadline,
+        )
+        return {"candidates": [dump_candidate(c) for c in candidates]}
 
     def rank(state):
         selected = rerank(

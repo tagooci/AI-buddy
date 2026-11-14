@@ -45,9 +45,9 @@ def pipeline(monkeypatch, semantic_model):
         return PreparedQuery(query="standalone")
 
     monkeypatch.setattr(rag, "prepare", prepare)
-    monkeypatch.setattr(rag, "ensure_index", lambda *a: None)
-    monkeypatch.setattr(rag, "lexical_search", lambda *a: [candidate])
-    monkeypatch.setattr(rag, "semantic_search", lambda *a: [candidate])
+    monkeypatch.setattr("agent.search.retrieval.ensure_index", lambda *a: None)
+    monkeypatch.setattr("agent.search.retrieval.lexical_search", lambda *a: [candidate])
+    monkeypatch.setattr("agent.search.retrieval.semantic_search", lambda *a: [candidate])
     monkeypatch.setattr(rag, "rerank", lambda q, candidates, *a: candidates)
     monkeypatch.setattr(rag, "build_context", lambda *a: ([{"id": "S1"}], {"S1": source}))
 

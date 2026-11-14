@@ -66,9 +66,9 @@ def test_stop_new_question_resume_from_postgres(app, monkeypatch, semantic_model
         return PreparedQuery(query=question)
 
     monkeypatch.setattr(rag, "prepare", prepare)
-    monkeypatch.setattr(rag, "ensure_index", lambda *a: None)
-    monkeypatch.setattr(rag, "lexical_search", lambda *a: [])
-    monkeypatch.setattr(rag, "semantic_search", lambda *a: [])
+    monkeypatch.setattr("agent.search.retrieval.ensure_index", lambda *a: None)
+    monkeypatch.setattr("agent.search.retrieval.lexical_search", lambda *a: [])
+    monkeypatch.setattr("agent.search.retrieval.semantic_search", lambda *a: [])
     monkeypatch.setattr(rag, "rerank", lambda *a: [])
     monkeypatch.setattr(rag, "build_context", lambda *a: ([], {}))
     fake = Agent(
