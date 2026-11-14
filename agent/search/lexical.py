@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from contextlib import contextmanager
 from typing import Any
 
@@ -96,7 +97,8 @@ def search(
     )
     with search_connection(connect, deadline) as conn:
         rows = [candidate(row) for row in conn.execute(statement).mappings()]
-        if rows:
+        if rows or '"' in query or re.search(r"(?:^|\s)-\S", query):
+            # Quoted phrases and exclusions express explicit constraints; never relax them.
             return rows
         # Natural-language queries often contain extra concepts absent from any one chunk.
         # Relax conjunctions only after the precise query failed; lexemes stay PostgreSQL-owned.

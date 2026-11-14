@@ -37,6 +37,8 @@ def test_natural_query_finds_guide_with_extra_terms_and_preserves_scope():
                         engine.begin, cfg, Deadline.after(5))
         assert result and result[0].url == prefix + "review"
         assert all(r.url != prefix + "holiday" for r in result)
+        assert not search('"несуществующая фраза код-ревью"', engine.begin, cfg, Deadline.after(5))
+        assert not search("код-ревью -тесты", engine.begin, cfg, Deadline.after(5))
         assert not search("код-ревью", engine.begin,
                           replace(cfg, source_url_prefix=prefix + "private/"), Deadline.after(5))
     finally:
