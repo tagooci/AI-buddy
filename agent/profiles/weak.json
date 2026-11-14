@@ -1,0 +1,8 @@
+{
+  "rerank_enabled": false,
+  "candidates_per_search": 15,
+  "context_chunks": 3,
+  "context_max_chars": 6000,
+  "request_timeout": 90,
+  "answer_timeout": 110
+}

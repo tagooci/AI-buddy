@@ -8,6 +8,7 @@ from app.errors import ApiError
 from app.schemas.adaptation import ArchiveAdaptationTasksRequest, UpdateAdaptationTaskRequest
 from app.schemas.messages import CreateMessageRequest, RetryMessageRequest
 from app.services.adaptation import archive_checklist_tasks, get_checklist, update_checklist
+from app.services.context import reset_agent_context
 from app.services.messages import get_message_page
 from app.services.submissions import create_message, retry_message
 
@@ -76,6 +77,12 @@ def post_message() -> tuple[dict[str, Any], int]:
             "Ожидаются непустой text и UUID client_request_id без дополнительных полей.",
         ) from error
     return create_message(g.user_id, payload.text, payload.client_request_id)
+
+
+@api.post("/messages/reset-context")
+def post_context_reset() -> dict[str, str]:
+    reset_agent_context(g.user_id)
+    return {"status": "ok"}
 
 
 @api.post("/messages/<message_id>/retry")

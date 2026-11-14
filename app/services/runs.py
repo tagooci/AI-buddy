@@ -47,7 +47,7 @@ def _worker(app, pending):
                 ).fetchone()
                 if not locked["pg_try_advisory_lock"]:
                     return
-                question, history = get_answer_context(pending.message_id)
+                question, history, reset_at = get_answer_context(pending.message_id)
                 deadline = Deadline.after(cfg.answer_timeout)
                 with db.session.begin():
                     attempt = db.session.get(MessageRequest, pending.attempt_id)
@@ -57,7 +57,10 @@ def _worker(app, pending):
                 from agent.dialogue import load_entities
 
                 dialogue_context = load_entities(
-                    _database_engine(cfg.database_url).begin, run_user_id, pending.message_id
+                    _database_engine(cfg.database_url).begin,
+                    run_user_id,
+                    pending.message_id,
+                    reset_at=reset_at,
                 )
                 agent = Agent(
                     cfg,

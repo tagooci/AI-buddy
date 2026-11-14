@@ -117,6 +117,12 @@ export const chatApi = {
       : request(`/api/messages/${encodeURIComponent(pending.message_id)}/retry`, pair, { client_request_id: pending.client_request_id }),
 };
 
+export function resetAgentContext() {
+  return request('/api/messages/reset-context',
+    (value): value is { status: 'ok' } => object(value) && value.status === 'ok',
+    undefined, 'POST');
+}
+
 export type ChatApi = typeof chatApi;
 
 function adaptationTask(value: unknown): value is AdaptationTask {
