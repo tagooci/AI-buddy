@@ -142,8 +142,8 @@ def test_compact_evidence_keeps_completed_and_pending_facts_without_transport_me
     }}]
     before = deepcopy(records)
     compact = model_records(records)
-    assert compact[0]["data"]["completed_items"] == [{"title": "Доступы", "track": "adaptation"}]
-    assert compact[0]["data"]["pending_items"] == [{"title": "Ревью", "track": "backend"}]
+    assert compact[0]["data"]["tracks"]["adaptation"]["completed"] == ["Доступы"]
+    assert compact[0]["data"]["tracks"]["backend"]["pending"] == ["Ревью"]
     assert records == before
 
 
@@ -167,3 +167,21 @@ def test_internal_record_labels_are_removed_without_touching_task_keys():
         ["step0_J2", "step1_T1"],
     ) == "Задача SCRUM-3. Наставник."
     assert without_record_labels("См. (раздел 2).", ["step0_J2"]) == "См. (раздел 2)."
+
+
+def test_compact_team_preserves_assignment_to_current_user_only():
+    from agent.evidence import model_records
+    records = [{"id": "T1", "kind": "team", "data": {"teams": [{
+        "name": "Платформа", "current_member_id": "intern",
+        "members": [
+            {"id": "lead", "name": "Илья", "role": "Тимлид"},
+            {"id": "mentor", "name": "Максим", "role": "Разработчик"},
+        ],
+        "relationships": [
+            {"type": "mentor", "from": "mentor", "to": "intern"},
+            {"type": "mentor", "from": "lead", "to": "another-intern"},
+        ],
+    }]}}]
+    members = model_records(records)[0]["data"]["teams"][0]["members"]
+    assert "relationship_to_user" not in members[0]
+    assert members[1]["relationship_to_user"] == ["mentor"]

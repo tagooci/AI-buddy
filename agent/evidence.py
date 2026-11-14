@@ -30,28 +30,34 @@ def model_records(records):
         data = record.get("data", {})
         kind = record.get("kind")
         if kind == "onboarding" and data.get("configured"):
+            tracks = {}
+            for item in data["items"]:
+                group = tracks.setdefault(item["track"], {"completed": [], "pending": []})
+                group["completed" if item["completed"] else "pending"].append(item["title"])
             data = {
                 key: data[key] for key in
                 ("configured", "started_on", "total", "completed", "limitations") if key in data
-            } | {
-                "completed_items": [
-                    {"title": item["title"], "track": item["track"]}
-                    for item in record["data"]["items"] if item["completed"]
-                ],
-                "pending_items": [
-                    {"title": item["title"], "track": item["track"]}
-                    for item in record["data"]["items"] if not item["completed"]
-                ],
-            }
+            } | {"tracks": tracks}
         elif kind == "jira_task":
             data = {key: value for key, value in data.items()
                     if key not in {"id", "url", "created_at", "updated_at"}
                     and value is not None and value != []}
         elif kind == "team":
-            data = {"teams": [{
-                key: value for key, value in team.items()
-                if key not in {"description", "channel_url"}
-            } for team in data.get("teams", [])]}
+            teams = []
+            for team in data.get("teams", []):
+                members = []
+                for member in team.get("members", []):
+                    projected = {k: v for k, v in member.items() if k not in {"id", "grade"}}
+                    roles = [
+                        link["type"] for link in team.get("relationships", [])
+                        if link["from"] == member.get("id")
+                        and link["to"] == team.get("current_member_id")
+                    ]
+                    if roles:
+                        projected["relationship_to_user"] = roles
+                    members.append(projected)
+                teams.append({"name": team.get("name"), "members": members})
+            data = {"teams": teams}
         elif kind == "document":
             data = {key: value for key, value in data.items()
                     if key not in {"id", "url", "document_path"}}

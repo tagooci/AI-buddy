@@ -383,6 +383,8 @@ def build_graph(agent, checkpointer, deadline: Deadline):
             SYNTHESIS_PROMPT if state["prepared"]["intent"] == "synthesis" else TOOL_ANSWER_PROMPT,
             {
                 "question": current_question(state),
+                "request": state["question"],
+                "required_facts": state.get("task", {}).get("required_facts", []),
                 "history": state["history"],
                 "missing_dependencies": state.get("missing_dependencies", []),
                 "RECORDS": model_records(state["tool_records"]),
