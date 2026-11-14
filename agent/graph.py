@@ -9,6 +9,7 @@ from langgraph.graph import END, START, StateGraph
 
 from agent.clients.llm import parse_json_content
 from agent.conversation import history_records, validate_conversation
+from agent.evidence import dependency_evidence, snapshot_evidence
 from agent.leave_flow import run_leave
 from agent.leave_preparation import prepare_leave
 from agent.presentation import render_list, unavailable_text
@@ -30,7 +31,13 @@ from agent.search.context import build_context
 from agent.search.query import prepare, rewrite_query, select_history
 from agent.search.rerank import rerank
 from agent.search.retrieval import retrieve as retrieve_candidates
-from agent.tool_results import missing_jira_argument, read_jira, read_team, validate_tool_answer
+from agent.tool_results import (
+    missing_jira_argument,
+    read_jira,
+    read_onboarding,
+    read_team,
+    validate_tool_answer,
+)
 from contracts.agent import TaskResult
 
 logger = logging.getLogger(__name__)
@@ -53,6 +60,7 @@ class RAGState(TypedDict, total=False):
     reselections: int
     assessment: dict
     tasks: list[dict]
+    task_evidence: list[list[dict]]
     task_index: int
     results: list[dict]
     entity_records: list[dict]
@@ -112,6 +120,7 @@ def build_graph(agent, checkpointer, deadline: Deadline):
             "tasks": [t.model_dump() for t in task.tasks],
             "task_index": 0,
             "results": [],
+            "task_evidence": [],
             "attempted_tools": [],
             "reselections": 0,
         }
@@ -141,6 +150,11 @@ def build_graph(agent, checkpointer, deadline: Deadline):
                 f'Для шага «{current_question(state)}» пока не хватает результата: '
                 + "; ".join(questions) + ". Остальные независимые части обработаны отдельно.",
             )}
+        if state.get("task", {}).get("mode") == "synthesize":
+            return {
+                "prepared": {"intent": "synthesis", "query": current_question(state)},
+                "tool_records": dependency_evidence(state),
+            }
         history = select_history([HistoryMessage(**h) for h in state["history"]], cfg)
         attempted = state.get("attempted_tools", [])
         prepared = prepare(
@@ -191,7 +205,7 @@ def build_graph(agent, checkpointer, deadline: Deadline):
 
     def rewrite_search(state):
         prepared = dict(state["prepared"])
-        prepared["query"] = rewrite_query(current_question(state), agent.llm, cfg, deadline)
+        prepared["query"] = rewrite_query(prepared["query"], agent.llm, cfg, deadline)
         return {"prepared": prepared}
 
     def review_evidence(state):
@@ -255,6 +269,7 @@ def build_graph(agent, checkpointer, deadline: Deadline):
             "documents": "generate",
             "conversation": "conversation_generate",
             "team": "tool_generate",
+            "onboarding": "tool_generate",
             "jira": "tool_generate",
             "leave": "tool_generate",
         }[state["prepared"]["intent"]]
@@ -326,6 +341,9 @@ def build_graph(agent, checkpointer, deadline: Deadline):
 
     def team_read(state):
         return tool_read_result(state, read_team(agent, deadline))
+
+    def onboarding_read(state):
+        return tool_read_result(state, read_onboarding(agent, deadline))
 
     def jira_read(state):
         records = read_jira(agent, JiraRequest(**state["prepared"].get("jira", {})), deadline)
@@ -426,10 +444,12 @@ def build_graph(agent, checkpointer, deadline: Deadline):
         ]
         results = [*state.get("results", []), item]
         entity_records = [*state.get("entity_records", []), *state.get("tool_records", [])]
+        task_evidence = [*state.get("task_evidence", []), snapshot_evidence(state)]
         index = state.get("task_index", 0) + 1
         if index < len(tasks):
             return {
                 "results": results,
+                "task_evidence": task_evidence,
                 "task_error": {},
                 "entity_records": entity_records,
                 "task_index": index,
@@ -487,6 +507,7 @@ def build_graph(agent, checkpointer, deadline: Deadline):
         ("leave_prepare", leave_prepare),
         ("leave_execute", leave_execute),
         ("team_read", team_read),
+        ("onboarding_read", onboarding_read),
         ("jira_read", jira_read),
         ("tool_generate", tool_generate),
         ("tool_validate", tool_validate),
@@ -531,6 +552,8 @@ def build_graph(agent, checkpointer, deadline: Deadline):
         return {
             "conversation": "review_evidence",
             "team": "team_read",
+            "onboarding": "onboarding_read",
+            "synthesis": "tool_generate",
             "jira": "jira_read",
             "leave": "leave_prepare",
         }.get(state["prepared"].get("intent"), "rewrite_query")
@@ -544,6 +567,8 @@ def build_graph(agent, checkpointer, deadline: Deadline):
                 "finish_task",
                 "review_evidence",
                 "team_read",
+                "onboarding_read",
+                "tool_generate",
                 "jira_read",
                 "leave_prepare",
                 "rewrite_query",
@@ -567,6 +592,11 @@ def build_graph(agent, checkpointer, deadline: Deadline):
     )
     builder.add_conditional_edges(
         "team_read",
+        lambda s: "finish_task" if s.get("answer") else "review_evidence",
+        {"finish_task": "finish_task", "review_evidence": "review_evidence"},
+    )
+    builder.add_conditional_edges(
+        "onboarding_read",
         lambda s: "finish_task" if s.get("answer") else "review_evidence",
         {"finish_task": "finish_task", "review_evidence": "review_evidence"},
     )

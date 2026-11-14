@@ -12,6 +12,12 @@ from agent.schemas import (
 
 TOOL_CATALOG = [
     {
+        "name": "read_onboarding",
+        "description": "Личный прогресс адаптации и Backend: пункты, этапы, отметки выполнения. "
+        "Только чтение текущего пользователя. Полезен для планирования обучения и встречи "
+        "с наставником. Невыполненность не доказывает наличие блокера.",
+    },
+    {
         "name": "manage_leave",
         "description": "Заявки Jira на отсутствие: формы и их актуальные варианты, сбор полей, "
         "черновики и продолжение заполнения, поиск и подсчёт заявок с фильтрами, "
@@ -44,6 +50,7 @@ TOOL_CATALOG = [
 ]
 
 TOOL_INTENTS = {
+    "read_onboarding": "onboarding",
     "manage_leave": "leave",
     "get_my_team": "team",
     "read_jira": "jira",
@@ -68,6 +75,7 @@ def understand(question, history, llm, config, deadline, *, runtime=None):
             "question": question,
             "history": [h.model_dump() for h in history],
             "runtime": runtime or {},
+            "tools": TOOL_CATALOG,
         },
         UnderstoodRequest,
         deadline,
@@ -93,7 +101,7 @@ def select_tool(question, history, llm, deadline, *, task=None, feedback=None, a
     )
     require_clarification_text(result)
     return PreparedQuery(
-        query=(task or {}).get("question", question)[:2000],
+        query=(result.search_query.strip() or (task or {}).get("question", question))[:2000],
         intent=TOOL_INTENTS[result.tool],
         jira=result.jira,
         needs_clarification=result.needs_clarification,

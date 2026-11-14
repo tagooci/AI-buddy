@@ -135,6 +135,7 @@ class LeaveRequest(StrictModel):
 
 
 class RequestTask(StrictModel):
+    mode: Literal["read", "synthesize"] = "read"
     depends_on: list[int] = Field(default_factory=list, max_length=5)
     response_kind: Literal["facts", "list"] = "facts"
     question: str = Field(min_length=1, max_length=2000)
@@ -152,6 +153,8 @@ class UnderstoodRequest(StrictModel):
     @model_validator(mode="after")
     def validate_dependencies(self):
         for index, task in enumerate(self.tasks):
+            if task.mode == "synthesize" and not task.depends_on:
+                raise ValueError("Synthesis requires evidence from earlier tasks.")
             if len(set(task.depends_on)) != len(task.depends_on) or any(
                 dependency < 0 or dependency >= index for dependency in task.depends_on
             ):
@@ -160,8 +163,10 @@ class UnderstoodRequest(StrictModel):
 
 
 class ToolSelection(StrictModel):
+    search_query: str = Field(default="", max_length=2000)
     tool: Literal[
-        "get_my_team", "read_jira", "search_documents", "read_conversation", "manage_leave"
+        "get_my_team", "read_jira", "search_documents", "read_conversation", "manage_leave",
+        "read_onboarding"
     ]
     jira: JiraRequest = Field(default_factory=JiraRequest)
     needs_clarification: bool = False
@@ -180,7 +185,7 @@ class SearchQuery(StrictModel):
 
 class PreparedQuery(StrictModel):
     leave: LeaveRequest = Field(default_factory=LeaveRequest)
-    intent: Literal["documents", "conversation", "team", "jira", "leave"] = "documents"
+    intent: Literal["documents", "conversation", "team", "jira", "leave", "onboarding", "synthesis"] = "documents"
     jira: JiraRequest = Field(default_factory=JiraRequest)
     query: str = Field(min_length=1, max_length=2000)
     needs_clarification: bool = False

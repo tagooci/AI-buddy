@@ -140,6 +140,7 @@ def test_indirect_people_question_uses_tool_descriptions(scenario):
         "read_jira",
         "search_documents",
         "read_conversation",
+        "read_onboarding",
     }
     assert selection["task"]["required_facts"] == ["Состав и роли участников"]
 

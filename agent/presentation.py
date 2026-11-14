@@ -4,6 +4,16 @@ from agent.schemas import AgentAnswer, AgentSource
 
 
 def render_list(intent, records, action=None):
+    if intent == "onboarding":
+        data = records[0]["data"]
+        if not data["configured"]:
+            return AgentAnswer(content="Ваш персональный план адаптации ещё не открыт.",
+                               status="insufficient_context", sources=[], basis="tools")
+        lines = [f"В плане выполнено {data['completed']} из {data['total']} пунктов.", ""]
+        for item in data["items"]:
+            mark = "выполнено" if item["completed"] else "ещё не выполнено"
+            lines.append(f"- {item['title']} ({item['track']}) — {mark}.")
+        return AgentAnswer(content="\n".join(lines), status="answered", sources=[], basis="tools")
     if intent == "team":
         teams = [t for r in records for t in r.get("data", {}).get("teams", [])]
         blocks = []
@@ -45,6 +55,7 @@ def render_list(intent, records, action=None):
 def unavailable_text(intent):
     subject = {
         "team": "состав команды",
+        "onboarding": "прогресс адаптации",
         "jira": "данные о задачах",
         "leave": "данные о заявках",
         "documents": "сведения из базы знаний",
