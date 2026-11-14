@@ -5,7 +5,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import Text, func, select
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 
 from agent.config import AgentConfig
@@ -95,4 +95,23 @@ def search(
         .limit(config.candidates_per_search)
     )
     with search_connection(connect, deadline) as conn:
-        return [candidate(row) for row in conn.execute(statement).mappings()]
+        rows = [candidate(row) for row in conn.execute(statement).mappings()]
+        if rows:
+            return rows
+        # Natural-language queries often contain extra concepts absent from any one chunk.
+        # Relax conjunctions only after the precise query failed; lexemes stay PostgreSQL-owned.
+        broad_query = func.to_tsquery(
+            config.text_search_config,
+            func.replace(func.plainto_tsquery(config.text_search_config, query).cast(Text),
+                         " & ", " | "),
+        )
+        broad_score = func.ts_rank_cd(Chunk.search_vector, broad_query).label("score")
+        fallback = (
+            select(*FIELDS, broad_score)
+            .join(Document, Document.id == Chunk.document_id)
+            .where(Chunk.search_vector.bool_op("@@")(broad_query),
+                   func.starts_with(Document.url, config.source_url_prefix))
+            .order_by(broad_score.desc(), Chunk.id)
+            .limit(config.candidates_per_search)
+        )
+        return [candidate(row) for row in conn.execute(fallback).mappings()]
