@@ -84,7 +84,7 @@ function DraftEditor({ id, disabled, onSave, onClose }: {
   </div>;
 }
 
-function ThinkingTimer({ startedAt, onPlay }: { startedAt?: string; onPlay?: () => void }) {
+function ThinkingTimer({ startedAt, onPlay, playing = false }: { startedAt?: string; onPlay?: () => void; playing?: boolean }) {
   const [mountedAt] = useState(Date.now);
   const [now, setNow] = useState(Date.now);
   const start = startedAt ? Date.parse(startedAt) : mountedAt;
@@ -98,7 +98,7 @@ function ThinkingTimer({ startedAt, onPlay }: { startedAt?: string; onPlay?: () 
   return <div className="processing thinking-time">
     <span className="typing-dots" aria-hidden="true"><i /><i /><i /></span>
     <span role="status">Думаю</span><span>{seconds} с</span>
-    {onPlay && <button type="button" className="text-button snake-launch" onClick={onPlay}>Играть в змейку</button>}
+    {onPlay && <button type="button" className="snake-launch" onClick={onPlay}><Play size={14} fill="currentColor" /> {playing ? 'Скрыть' : 'Поиграть'}</button>}
   </div>;
 }
 
@@ -189,6 +189,7 @@ export function Chat({ view, onSend, onRetry, onRefresh, onLoadMore, onResume, o
   const [resetting, setResetting] = useState(false);
   const [resetNotice, setResetNotice] = useState('');
   const [snakeRequest, setSnakeRequest] = useState<string | null>(null);
+  const [hiddenSnakeRequests, setHiddenSnakeRequests] = useState<Set<string>>(() => new Set());
   const composerInput = useRef<HTMLTextAreaElement>(null);
   const snakeStatus = view.messages.find(message => message.id === snakeRequest)?.status;
   const snakeAnswerVisible = view.messages.some(message =>
@@ -196,10 +197,28 @@ export function Chat({ view, onSend, onRetry, onRefresh, onLoadMore, onResume, o
   const snakeNoticeStatus = snakeAnswerVisible ? 'completed' :
     snakeStatus === 'completed' ? undefined : snakeStatus;
 
+  const snakeClosing = Boolean(snakeRequest &&
+    (hiddenSnakeRequests.has(snakeRequest) || snakeAnswerVisible));
+
   function closeSnake() {
-    setSnakeRequest(null);
-    requestAnimationFrame(() => composerInput.current?.focus());
+    if (snakeRequest) setHiddenSnakeRequests(previous => new Set(previous).add(snakeRequest));
   }
+
+  useEffect(() => {
+    if (!snakeClosing || !snakeRequest) return;
+    const requestId = snakeRequest;
+    const timer = window.setTimeout(() => {
+      const restoreFocus = document.activeElement?.closest('.snake-collapse');
+      setHiddenSnakeRequests(previous => {
+        const next = new Set(previous);
+        next.delete(requestId);
+        return next;
+      });
+      setSnakeRequest(current => current === requestId ? null : current);
+      if (restoreFocus) composerInput.current?.focus({ preventScroll: true });
+    }, 260);
+    return () => window.clearTimeout(timer);
+  }, [snakeClosing, snakeRequest]);
   const conversation = useRef<HTMLDivElement>(null);
   const prependScroll = useRef<{ height: number; top: number } | undefined>(undefined);
   const followBottom = useRef(true);
@@ -295,7 +314,11 @@ export function Chat({ view, onSend, onRetry, onRefresh, onLoadMore, onResume, o
           {message.role === 'user' && (message.status === 'processing' || message.status === 'stopping') &&
             <ThinkingTimer key={message.processing_started_at ?? message.id}
               startedAt={message.processing_started_at ?? message.created_at}
-              onPlay={message.status === 'processing' ? () => setSnakeRequest(message.id) : undefined} />}
+              playing={snakeRequest === message.id}
+              onPlay={message.status === 'processing' ? () => snakeRequest === message.id ? closeSnake() : setSnakeRequest(message.id) : undefined} />}
+          {snakeRequest === message.id && <div className={`snake-collapse${snakeClosing ? ' is-closing' : ''}`}>
+            <SnakeGame requestStatus={snakeClosing ? 'completed' : snakeNoticeStatus} onClose={closeSnake} />
+          </div>}
         </div>)}
       </div>
       {view.pendingText && <article className="message message-user" aria-label="Отправляемый вопрос"><div className="message-body"><p>{view.pendingText}</p></div></article>}
@@ -324,6 +347,5 @@ export function Chat({ view, onSend, onRetry, onRefresh, onLoadMore, onResume, o
         {canSend || !currentRun ? <ArrowUp size={23} /> : currentRun.status === 'paused' ? <Play size={22} /> : <Square size={20} />}
       </button>
     </form>
-    {snakeRequest && <SnakeGame requestStatus={snakeNoticeStatus} onClose={closeSnake} />}
   </main>;
 }
