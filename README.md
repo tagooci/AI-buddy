@@ -1,66 +1,41 @@
 # AI-buddy
 
-## Docker
+ИИ-наставник для стажёров. Помогает в первые недели найти рабочие инструкции, разобраться в задачах команды и пройти адаптацию.
 
-```bash
-docker compose up -d --build
-```
+Проект для кейса Авито на Hack&Change 2026. Его разработали два участника — Vladimir и [tagooci](https://github.com/tagooci).
 
-[Открыть чат](http://127.0.0.1:8000)
+[**Установка и запуск**](SETUP.md) · [Сценарий демонстрации](docs/ai-buddy-spec.md#порядок-демонстрации) · [SDD и критерии приёмки](docs/ai-buddy-spec.md)
 
-## Локальная разработка
+## Возможности
 
-### Подготовка из корня проекта
+- **Ответы по Playbook.** Стажёр задаёт вопрос о рабочем процессе и получает ответ со ссылками на источники.
+- **Чек-листы адаптации.** Вкладки «Адаптация» и «Backend» показывают текущий этап и сохраняют прогресс отдельно.
+- **Первые задачи.** Агент показывает состав команды, читает задачи в Jira и объясняет статус PR и проверок CI в GitHub.
+- **Заявка на отсутствие.** Стажёр заполняет черновик в чате. После подтверждения AI-buddy создаёт заявку в Jira Service Management и показывает её ключ и статус.
 
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -e '.[dev,rerank]'
-npm --prefix web ci
-```
+## Архитектура
 
-### Терминал 1 — БД и backend
+React и TypeScript дают интерфейс чата и чек-листов. Flask принимает запросы и передаёт их на фоновую обработку в LangGraph. PostgreSQL с pgvector хранит историю, прогресс адаптации и поисковый индекс Playbook.
 
-```bash
-source .venv/bin/activate
-docker compose up -d --wait db
-flask --app app.app db upgrade
-flask --app app.wsgi run --debug
-```
+| Приложение | Агент | Поиск по Playbook |
+| :---: | :---: | :---: |
+| <a href="docs/images/app-schema.png"><img src="docs/images/app-schema.png" alt="Схема приложения" width="240"></a> | <a href="docs/images/life-cycle-schema.png"><img src="docs/images/life-cycle-schema.png" alt="Схема жизненного цикла агента" width="268"></a> | <a href="docs/images/serach-schema.png"><img src="docs/images/serach-schema.png" alt="Схема поиска по Playbook" width="193"></a> |
+| [Интерфейс и API](docs/application.md) | [Жизненный цикл запроса](docs/agent.md) | [Поиск и источники](docs/search.md) |
 
-### Терминал 2 — фронтенд
+Другие схемы — [GitHub](docs/images/github-schema.png), [Jira](docs/images/jira-schema.png) и [согласование заявки](docs/images/jira-scenario.png).
 
-```bash
-npm --prefix web run dev
-```
+## Покрытие тестами
 
-[Открыть чат](http://127.0.0.1:5173)
+| Блок | Покрытие строк |
+| --- | ---: |
+| Приложение и контракты | 94,84% |
+| Агент | 86,29% |
+| Веб | 91,85% |
+| **Общее** | **89,33%** |
 
+## Документация
 
-
-
-## Тесты агента
-
-```bash
-bash scripts/test_agent.sh
-```
-
-Скрипт поднимает одноразовую PostgreSQL с pgvector, применяет миграции и сохраняет
-отчёт по пакету `agent` в `tmp/agent-coverage.xml`. Тестовые сценарии используют
-синтетические документы и ответы поставщиков. Ключи доступа к внешним сервисам
-и скачивание моделей не требуются.
-
-## Общее покрытие приложения, агента и веба
-
-После установки Python-зависимостей с `.[dev]` и веб-зависимостей через
-`npm --prefix web ci` выполните из корня проекта:
-
-```bash
-bash scripts/test_coverage.sh
-```
-
-Команда запускает оба Python-блока на одноразовой PostgreSQL и веб-тесты на Vitest.
-Сводка по всем трём блокам сохраняется в `tmp/coverage-report.md`.
-Общий процент рассчитывается по сумме покрытых и исполняемых строк в
-`app`, `agent`, `contracts` и `web/src`. Статус порога выше 80% отображается
-в отчёте. Отдельные команды блоков по-прежнему доступны.
+- [Поиск и источники Playbook](docs/search.md)
+- [Интеграция с Jira](docs/jira-integration.md)
+- [Интеграция с GitHub](docs/github-integration.md)
+- [Контракт HTTP API](contracts/openapi.yaml)
