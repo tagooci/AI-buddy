@@ -81,12 +81,6 @@ a:hover { text-decoration: underline; }
 
 .chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 36px 40px 28px; }
 .chat-header { display: flex; align-items: center; justify-content: space-between; gap: 24px; min-height: 56px; flex-shrink: 0; }
-.chat-tools { display: flex; align-items: center; gap: 18px; }
-.context-reset { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; padding: 7px 11px; border-radius: 12px; background: #f3ecff; color: var(--link); font-size: 13px; }
-.context-reset svg { flex-shrink: 0; }
-.context-reset:hover:enabled { background: #eae0fc; }
-.context-reset:disabled { opacity: .5; }
-.context-reset-status:not(:empty) { align-self: flex-end; padding-top: 8px; color: #77717f; font-size: 13px; }
 .brand { display: inline-flex; align-items: center; gap: 10px; color: #111; min-width: 0; }
 .brand:hover { text-decoration: none; }
 .brand img { height: auto; display: block; flex-shrink: 0; }
@@ -113,6 +107,10 @@ a:hover { text-decoration: underline; }
 .message-body code { white-space: pre-wrap; font-size: .9em; }
 .message-body img { max-width: 100%; height: auto; }
 .sources { display: flex; flex-direction: column; align-items: flex-start; gap: 9px; margin-top: 20px; }
+.sources-disclosure { margin-top: 20px; }
+.sources-disclosure > summary { width: fit-content; color: var(--link); cursor: pointer; font-size: 15px; line-height: 1.5; }
+.sources-disclosure > summary:hover { text-decoration: underline; }
+.sources-disclosure > .sources { margin-top: 9px; }
 .source-link { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 5px; font-size: 15px; line-height: 1.5; }
 .source-section { width: 100%; font-size: 12px; color: var(--muted); }
 .answer-status { display: inline-block; color: #81758f; background: #f5f1fa; font-size: 12px; line-height: 1.5; border-radius: 7px; padding: 5px 9px; margin-top: 12px; }
@@ -221,11 +219,9 @@ a:hover { text-decoration: underline; }
 
 @media (max-width: 480px) {
   .chat-header { gap: 8px; }
-  .chat-tools { gap: 8px; }
   .brand { gap: 5px; }
   .brand-avito { width: 66px; }
   .brand-wordmark { width: 78px; }
-  .context-reset { gap: 4px; padding-inline: 6px; font-size: 12px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

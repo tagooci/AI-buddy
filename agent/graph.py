@@ -14,7 +14,12 @@ from agent.conversation import history_records, validate_conversation
 from agent.evidence import dependency_evidence, model_records, snapshot_evidence
 from agent.execution import reads
 from agent.leave_flow import run_leave
-from agent.leave_preparation import prepare_leave
+from agent.leave_preparation import (
+    LEAVE_TIME_RANGE,
+    is_leave_start,
+    leave_kind_reply,
+    prepare_leave,
+)
 from agent.presentation import render_list, unavailable_text
 from agent.prompts import ANSWER_PROMPT, CONVERSATION_PROMPT, SYNTHESIS_PROMPT, TOOL_ANSWER_PROMPT
 from agent.routing import INTENT_TOOLS, assess_evidence, understand
@@ -244,6 +249,13 @@ def build_graph(agent, checkpointer, deadline: Deadline):
                 "answer": stop_answer(
                     state, "Уточните номер PR, например PR #3.", "needs_clarification"
                 )
+            }
+        if is_leave_start(question) or (
+            active and (leave_kind_reply(question) or LEAVE_TIME_RANGE.fullmatch(question.strip()))
+        ):
+            return {
+                "history": [h.model_dump() for h in history],
+                "prepared": PreparedQuery(query=question[:2000], intent="leave").model_dump(),
             }
         task = understand(
             question,
@@ -802,11 +814,12 @@ def build_graph(agent, checkpointer, deadline: Deadline):
             if s.get("answer")
             else "leave_execute"
             if s.get("trusted_leave")
-            else "github_read"
-            if s.get("prepared", {}).get("intent") == "github"
-            else "prepare"
+            else {
+                "github": "github_read",
+                "leave": "leave_prepare",
+            }.get(s.get("prepared", {}).get("intent"), "prepare")
         ),
-        {name: name for name in ("finish_task", "prepare", "leave_execute", "github_read")},
+        {name: name for name in ("finish_task", "prepare", "leave_prepare", "leave_execute", "github_read")},
     )
 
     def route(state):
