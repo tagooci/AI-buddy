@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from agent.clients.embeddings import EmbeddingClient
 from agent.clients.llm import LLMClient
 from agent.config import AgentConfig, connection_factory
+from agent.execution import MAX_ANSWER_SECONDS
 from agent.schemas import (
     AgentAnswer,
     AgentError,
@@ -63,7 +64,7 @@ class Agent:
 
         from agent.graph import build_graph, drive_graph
 
-        graph = build_graph(self, InMemorySaver(), Deadline.after(self.config.answer_timeout))
+        graph = build_graph(self, InMemorySaver(), Deadline.after(min(self.config.answer_timeout, MAX_ANSWER_SECONDS)))
         return drive_graph(graph, str(uuid4()), question, history)
 
     @staticmethod

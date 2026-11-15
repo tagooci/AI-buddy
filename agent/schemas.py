@@ -10,7 +10,7 @@ from time import monotonic
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.engine import Connection
 
 from contracts.agent import AgentAnswer, AgentError, AgentSource, HistoryMessage
@@ -134,13 +134,27 @@ class LeaveRequest(StrictModel):
     limit: int = Field(default=20, ge=1, le=50)
 
 
-class RequestTask(StrictModel):
+ToolName = Literal[
+    "get_my_team", "read_jira", "search_documents", "read_conversation",
+    "manage_leave", "read_onboarding",
+]
+
+
+class PlannedRead(StrictModel):
+    tool: ToolName | None = None
+    jira: JiraRequest | None = None
+    search_query: str = Field(default="", max_length=2000)
+
+
+class RequestTask(PlannedRead):
+    mode: Literal["read", "synthesize"] = "read"
+    depends_on: list[int] = Field(default_factory=list, max_length=5)
     response_kind: Literal["facts", "list"] = "facts"
     question: str = Field(min_length=1, max_length=2000)
     required_facts: list[str] = Field(min_length=1, max_length=8)
 
 
-class UnderstoodRequest(StrictModel):
+class UnderstoodRequest(PlannedRead):
     response_kind: Literal["facts", "list"] = "facts"
     question: str = Field(min_length=1, max_length=2000)
     required_facts: list[str] = Field(min_length=1, max_length=8)
@@ -148,11 +162,21 @@ class UnderstoodRequest(StrictModel):
     needs_clarification: bool = False
     clarification: str = Field(default="", max_length=1000)
 
+    @model_validator(mode="after")
+    def validate_dependencies(self):
+        for index, task in enumerate(self.tasks):
+            if task.mode == "synthesize" and not task.depends_on:
+                raise ValueError("Synthesis requires evidence from earlier tasks.")
+            if len(set(task.depends_on)) != len(task.depends_on) or any(
+                dependency < 0 or dependency >= index for dependency in task.depends_on
+            ):
+                raise ValueError("Task dependencies must reference distinct earlier task indexes.")
+        return self
+
 
 class ToolSelection(StrictModel):
-    tool: Literal[
-        "get_my_team", "read_jira", "search_documents", "read_conversation", "manage_leave"
-    ]
+    search_query: str = Field(default="", max_length=2000)
+    tool: ToolName
     jira: JiraRequest = Field(default_factory=JiraRequest)
     needs_clarification: bool = False
     clarification: str = Field(default="", max_length=1000)
@@ -170,7 +194,7 @@ class SearchQuery(StrictModel):
 
 class PreparedQuery(StrictModel):
     leave: LeaveRequest = Field(default_factory=LeaveRequest)
-    intent: Literal["documents", "conversation", "team", "jira", "leave"] = "documents"
+    intent: Literal["documents", "conversation", "team", "jira", "leave", "onboarding", "synthesis"] = "documents"
     jira: JiraRequest = Field(default_factory=JiraRequest)
     query: str = Field(min_length=1, max_length=2000)
     needs_clarification: bool = False

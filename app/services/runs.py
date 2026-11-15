@@ -7,6 +7,7 @@ from langgraph.checkpoint.postgres import PostgresSaver
 from sqlalchemy import select
 
 from agent.config import AgentConfig, _database_engine
+from agent.execution import MAX_ANSWER_SECONDS
 from agent.graph import build_graph, drive_graph
 from agent.leave_store import LeaveStore
 from agent.schemas import Deadline
@@ -48,7 +49,7 @@ def _worker(app, pending):
                 if not locked["pg_try_advisory_lock"]:
                     return
                 question, history, reset_at = get_answer_context(pending.message_id)
-                deadline = Deadline.after(cfg.answer_timeout)
+                deadline = Deadline.after(min(cfg.answer_timeout, MAX_ANSWER_SECONDS))
                 with db.session.begin():
                     attempt = db.session.get(MessageRequest, pending.attempt_id)
                     run_user_id = attempt.user_id

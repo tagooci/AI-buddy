@@ -1,5 +1,6 @@
 """Semantic tool selection from capability descriptions; no user-phrase matching."""
 
+from agent.planning import planned_selection
 from agent.prompts import EVIDENCE_PROMPT, ROUTING_PROMPT, UNDERSTAND_PROMPT
 from agent.schemas import (
     AgentError,
@@ -11,6 +12,12 @@ from agent.schemas import (
 )
 
 TOOL_CATALOG = [
+    {
+        "name": "read_onboarding",
+        "description": "Личный прогресс адаптации и Backend: пункты, этапы, отметки выполнения. "
+        "Только чтение текущего пользователя. Полезен для планирования обучения и встречи "
+        "с наставником. Невыполненность не доказывает наличие блокера.",
+    },
     {
         "name": "manage_leave",
         "description": "Заявки Jira на отсутствие: формы и их актуальные варианты, сбор полей, "
@@ -44,6 +51,7 @@ TOOL_CATALOG = [
 ]
 
 TOOL_INTENTS = {
+    "read_onboarding": "onboarding",
     "manage_leave": "leave",
     "get_my_team": "team",
     "read_jira": "jira",
@@ -68,6 +76,7 @@ def understand(question, history, llm, config, deadline, *, runtime=None):
             "question": question,
             "history": [h.model_dump() for h in history],
             "runtime": runtime or {},
+            "tools": TOOL_CATALOG,
         },
         UnderstoodRequest,
         deadline,
@@ -79,21 +88,23 @@ def understand(question, history, llm, config, deadline, *, runtime=None):
 
 
 def select_tool(question, history, llm, deadline, *, task=None, feedback=None, attempted=None):
-    result = llm.structured(
-        ROUTING_PROMPT,
-        {
-            "task": task or {"question": question},
-            "history": [HistoryMessage.model_validate(h).model_dump() for h in history],
-            "tools": TOOL_CATALOG,
-            "previous_tools": attempted or [],
-            "feedback": feedback,
-        },
-        ToolSelection,
-        deadline,
-    )
+    result = planned_selection(task, attempted)
+    if result is None:
+        result = llm.structured(
+            ROUTING_PROMPT,
+            {
+                "task": task or {"question": question},
+                "history": [HistoryMessage.model_validate(h).model_dump() for h in history],
+                "tools": TOOL_CATALOG,
+                "previous_tools": attempted or [],
+                "feedback": feedback,
+            },
+            ToolSelection,
+            deadline,
+        )
     require_clarification_text(result)
     return PreparedQuery(
-        query=(task or {}).get("question", question)[:2000],
+        query=(result.search_query.strip() or (task or {}).get("question", question))[:2000],
         intent=TOOL_INTENTS[result.tool],
         jira=result.jira,
         needs_clarification=result.needs_clarification,

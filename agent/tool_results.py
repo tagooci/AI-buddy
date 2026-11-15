@@ -10,8 +10,10 @@ from sqlalchemy.orm import Session
 
 from agent.clients.jira import JiraClient, JiraConfig, JiraError
 from agent.config import _database_engine
+from agent.evidence import without_record_labels
 from agent.schemas import AgentAnswer, AgentError, AgentSource, GenerationResult, JiraRequest
 from agent.tools.jira import JiraTools
+from agent.tools.onboarding import get_my_onboarding
 from agent.tools.team import get_my_team
 
 
@@ -37,6 +39,14 @@ def read_team(agent, deadline):
     teams = get_my_team(agent.user_id, session_factory=factory, deadline=deadline)
     # Empty results still carry evidence: the user has no linked team in this database.
     return [{"id": "T1", "kind": "team", "data": {"teams": teams}}]
+
+
+def read_onboarding(agent, deadline):
+    factory = agent.team_session_factory or (
+        lambda: Session(_database_engine(agent.config.database_url))
+    )
+    data = get_my_onboarding(agent.user_id, session_factory=factory, deadline=deadline)
+    return [{"id": "A1", "kind": "onboarding", "data": data}]
 
 
 def missing_jira_argument(request: JiraRequest) -> str | None:
@@ -162,6 +172,9 @@ def validate_tool_answer(raw, records):
             raise ValueError("Invalid tool answer text")
         content.encode("utf-8")
         known = {record["id"]: record for record in records}
+        content = without_record_labels(content, known)
+        if not content:
+            raise ValueError("Answer contains only record labels")
         ids = list(dict.fromkeys(result.source_ids))
         if any(ref not in known for ref in ids):
             raise ValueError("Unknown tool record")

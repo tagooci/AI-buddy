@@ -2,6 +2,7 @@
 
 import logging
 from dataclasses import asdict
+from time import monotonic
 from typing import Any, TypedDict
 from uuid import UUID
 
@@ -9,10 +10,12 @@ from langgraph.graph import END, START, StateGraph
 
 from agent.clients.llm import parse_json_content
 from agent.conversation import history_records, validate_conversation
+from agent.evidence import dependency_evidence, model_records, snapshot_evidence
+from agent.execution import reads
 from agent.leave_flow import run_leave
 from agent.leave_preparation import prepare_leave
 from agent.presentation import render_list, unavailable_text
-from agent.prompts import ANSWER_PROMPT, CONVERSATION_PROMPT, TOOL_ANSWER_PROMPT
+from agent.prompts import ANSWER_PROMPT, CONVERSATION_PROMPT, SYNTHESIS_PROMPT, TOOL_ANSWER_PROMPT
 from agent.routing import INTENT_TOOLS, assess_evidence, understand
 from agent.schemas import (
     AgentAnswer,
@@ -27,13 +30,16 @@ from agent.schemas import (
     SearchCandidate,
 )
 from agent.search.context import build_context
-from agent.search.fusion import fuse
-from agent.search.lexical import search as lexical_search
 from agent.search.query import prepare, rewrite_query, select_history
 from agent.search.rerank import rerank
-from agent.search.semantic import ensure_index
-from agent.search.semantic import search as semantic_search
-from agent.tool_results import missing_jira_argument, read_jira, read_team, validate_tool_answer
+from agent.search.retrieval import retrieve as retrieve_candidates
+from agent.tool_results import (
+    missing_jira_argument,
+    read_jira,
+    read_onboarding,
+    read_team,
+    validate_tool_answer,
+)
 from contracts.agent import TaskResult
 
 logger = logging.getLogger(__name__)
@@ -56,6 +62,8 @@ class RAGState(TypedDict, total=False):
     reselections: int
     assessment: dict
     tasks: list[dict]
+    missing_dependencies: list[str]
+    task_evidence: list[list[dict]]
     task_index: int
     results: list[dict]
     entity_records: list[dict]
@@ -81,7 +89,7 @@ def load_candidate(raw):
 def build_graph(agent, checkpointer, deadline: Deadline):
     cfg = agent.config
 
-    def understand_request(state):
+    def understand_request(state, deadline=deadline):
         action = agent.trusted_leave_action
         if action is not None:
             from agent.schemas import PreparedQuery
@@ -115,6 +123,7 @@ def build_graph(agent, checkpointer, deadline: Deadline):
             "tasks": [t.model_dump() for t in task.tasks],
             "task_index": 0,
             "results": [],
+            "task_evidence": [],
             "attempted_tools": [],
             "reselections": 0,
         }
@@ -129,10 +138,34 @@ def build_graph(agent, checkpointer, deadline: Deadline):
 
     def stop_answer(state, content, status="insufficient_context"):
         intent = state.get("prepared", {}).get("intent", "documents")
-        basis = "tools" if intent in {"team", "jira", "leave"} else intent
+        basis = "tools" if intent in {"team", "jira", "leave", "onboarding", "synthesis"} else intent
         return AgentAnswer(content=content, status=status, sources=[], basis=basis).model_dump()
 
-    def prepare_query(state):
+    def prepare_query(state, deadline=deadline):
+        dependencies = state.get("task", {}).get("depends_on", [])
+        results = state.get("results", [])
+        unavailable = [i for i in dependencies
+                       if i >= len(results) or results[i]["status"] != "answered"]
+        synthesis = state.get("task", {}).get("mode") == "synthesize"
+        if unavailable and not synthesis:
+            questions = [state["tasks"][i]["question"] for i in unavailable]
+            return {"answer": stop_answer(
+                state,
+                f'Для шага «{current_question(state)}» пока не хватает результата: '
+                + "; ".join(questions) + ". Остальные независимые части обработаны отдельно.",
+            )}
+        if synthesis:
+            evidence = dependency_evidence(state)
+            if not evidence:
+                return {"answer": stop_answer(
+                    state, "Для общего плана пока нет подтверждённых данных. "
+                    "Выше указано, какие источники недоступны."
+                )}
+            return {
+                "prepared": {"intent": "synthesis", "query": current_question(state)},
+                "tool_records": evidence,
+                "missing_dependencies": [state["tasks"][i]["question"] for i in unavailable],
+            }
         history = select_history([HistoryMessage(**h) for h in state["history"]], cfg)
         attempted = state.get("attempted_tools", [])
         prepared = prepare(
@@ -145,8 +178,15 @@ def build_graph(agent, checkpointer, deadline: Deadline):
                 **state.get("task", {}),
                 "runtime": {
                     **getattr(agent, "dialogue_context", {}),
-                    "records": state.get("entity_records", []),
-                    "prior_results": state.get("results", []),
+                    "records": model_records(state.get("entity_records", [])),
+                    "dependency_records": model_records(dependency_evidence(state)),
+                    "prior_results": [
+                        {"status": r["status"], "content": r["content"]} for r in results
+                    ],
+                    "dependency_results": [
+                        {"task_index": i, "status": results[i]["status"],
+                         "content": results[i]["content"]} for i in dependencies
+                    ],
                 },
             },
             feedback=state.get("assessment"),
@@ -178,12 +218,12 @@ def build_graph(agent, checkpointer, deadline: Deadline):
                 update["answer"] = stop_answer(state, missing, "needs_clarification")
         return update
 
-    def rewrite_search(state):
+    def rewrite_search(state, deadline=deadline):
         prepared = dict(state["prepared"])
-        prepared["query"] = rewrite_query(current_question(state), agent.llm, cfg, deadline)
+        prepared["query"] = rewrite_query(prepared["query"], agent.llm, cfg, deadline)
         return {"prepared": prepared}
 
-    def review_evidence(state):
+    def review_evidence(state, deadline=deadline):
         choices = [r for r in state.get("tool_records", []) if r.get("kind") == "board_choices"]
         if choices:
             items = choices[0]["data"].get("items", [])
@@ -244,11 +284,12 @@ def build_graph(agent, checkpointer, deadline: Deadline):
             "documents": "generate",
             "conversation": "conversation_generate",
             "team": "tool_generate",
+            "onboarding": "tool_generate",
             "jira": "tool_generate",
             "leave": "tool_generate",
         }[state["prepared"]["intent"]]
 
-    def conversation_generate(state):
+    def conversation_generate(state, deadline=deadline):
         if not state["history"]:
             return {
                 "answer": AgentAnswer(
@@ -267,11 +308,11 @@ def build_graph(agent, checkpointer, deadline: Deadline):
         )
         return {"raw": result.model_dump()}
 
-    def conversation_validate(state):
+    def conversation_validate(state, deadline=deadline):
         deadline.remaining()
         return {"answer": validate_conversation(state["raw"], state["history"]).model_dump()}
 
-    def leave_prepare(state):
+    def leave_prepare(state, deadline=deadline):
         prepared = prepare_leave(
             current_question(state),
             [HistoryMessage(**h) for h in state["history"]],
@@ -295,15 +336,22 @@ def build_graph(agent, checkpointer, deadline: Deadline):
             return {"answer": stop_answer(state, prepared.clarification, "needs_clarification")}
         return {"prepared": prepared.model_dump()}
 
-    def leave_execute(state):
+    def leave_execute(state, deadline=deadline):
         result = run_leave(agent, LeaveRequest(**state["prepared"]["leave"]), deadline)
         if isinstance(result, AgentAnswer):
             return {"answer": result.model_dump()}
         return {"tool_records": result}
 
+    def feeds_synthesis(state):
+        index = state.get("task_index", 0)
+        return any(
+            task.get("mode") == "synthesize" and index in task.get("depends_on", [])
+            for task in state.get("tasks", [])[index + 1:]
+        )
+
     def tool_read_result(state, records):
         update = {"tool_records": records}
-        if state.get("task", {}).get("response_kind") == "list":
+        if state.get("task", {}).get("response_kind") == "list" or feeds_synthesis(state):
             answer = render_list(
                 state["prepared"]["intent"],
                 records,
@@ -311,60 +359,53 @@ def build_graph(agent, checkpointer, deadline: Deadline):
             )
             if answer:
                 update["answer"] = answer.model_dump()
+            elif feeds_synthesis(state) and records:
+                update["answer"] = AgentAnswer(
+                    content="Данные для плана получены.", status="answered", basis="tools",
+                    sources=[AgentSource(**r["source"]) for r in records if "source" in r],
+                ).model_dump()
         return update
 
-    def team_read(state):
+    def team_read(state, deadline=deadline):
         return tool_read_result(state, read_team(agent, deadline))
 
-    def jira_read(state):
+    def onboarding_read(state, deadline=deadline):
+        return tool_read_result(state, read_onboarding(agent, deadline))
+
+    def jira_read(state, deadline=deadline):
         records = read_jira(agent, JiraRequest(**state["prepared"].get("jira", {})), deadline)
         if any(r.get("kind") == "board_choices" for r in records):
             return {"tool_records": records}
         return tool_read_result(state, records)
 
-    def tool_generate(state):
+    def tool_generate(state, deadline=deadline):
         result = agent.llm.structured(
-            TOOL_ANSWER_PROMPT,
+            SYNTHESIS_PROMPT if state["prepared"]["intent"] == "synthesis" else TOOL_ANSWER_PROMPT,
             {
                 "question": current_question(state),
+                "request": state["question"],
+                "required_facts": state.get("task", {}).get("required_facts", []),
                 "history": state["history"],
-                "RECORDS": [
-                    {k: v for k, v in record.items() if k != "source"}
-                    for record in state["tool_records"]
-                ],
+                "missing_dependencies": state.get("missing_dependencies", []),
+                "RECORDS": model_records(state["tool_records"]),
             },
             GenerationResult,
             deadline,
         )
         return {"raw": result.model_dump()}
 
-    def tool_validate(state):
+    def tool_validate(state, deadline=deadline):
         deadline.remaining()
         return {"answer": validate_tool_answer(state["raw"], state["tool_records"]).model_dump()}
 
-    def retrieve(state):
-        ensure_index(agent.connect, cfg, deadline)
-        queries = list(
-            dict.fromkeys(
-                [current_question(state).strip()[:2000], state["prepared"]["query"].strip()]
-            )
-        )[: cfg.max_search_queries]
-        vectors = agent.embeddings.embed(queries, deadline)
-        rankings = []
-        for query, vector in zip(queries, vectors, strict=True):
-            rankings.extend(
-                [
-                    lexical_search(query, agent.connect, cfg, deadline),
-                    semantic_search(vector, agent.connect, cfg, deadline),
-                ]
-            )
-        return {
-            "candidates": [
-                dump_candidate(c) for c in fuse(rankings, k=cfg.rrf_k, limit=cfg.rerank_limit)
-            ]
-        }
+    def retrieve(state, deadline=deadline):
+        candidates = retrieve_candidates(
+            [current_question(state)[:2000], state["prepared"]["query"]],
+            agent.connect, agent.embeddings, cfg, deadline,
+        )
+        return {"candidates": [dump_candidate(c) for c in candidates]}
 
-    def rank(state):
+    def rank(state, deadline=deadline):
         selected = rerank(
             state["prepared"]["query"],
             [load_candidate(c) for c in state["candidates"]],
@@ -373,14 +414,21 @@ def build_graph(agent, checkpointer, deadline: Deadline):
         )
         return {"selected": [dump_candidate(c) for c in selected]}
 
-    def context(state):
+    def context(state, deadline=deadline):
         records, sources = build_context(
             [load_candidate(c) for c in state["selected"]], agent.connect, cfg, deadline
         )
         update = {"records": records, "sources": {k: v.model_dump() for k, v in sources.items()}}
+        if feeds_synthesis(state):
+            update["answer"] = AgentAnswer(
+                content=("Найдены материалы: " + "; ".join(s.title for s in sources.values()))
+                if records else "Материалы по этому вопросу не найдены.",
+                status="answered" if records else "insufficient_context",
+                sources=list(sources.values()),
+            ).model_dump()
         return update
 
-    def generate(state):
+    def generate(state, deadline=deadline):
         import json
 
         messages = [
@@ -402,14 +450,14 @@ def build_graph(agent, checkpointer, deadline: Deadline):
         message = agent.llm.chat(messages, deadline, response_schema=GenerationResult)
         return {"raw": parse_json_content(message.get("content"))}
 
-    def validate(state):
+    def validate(state, deadline=deadline):
         answer = agent._validate(
             state["raw"], {k: AgentSource(**v) for k, v in state["sources"].items()}
         )
         deadline.remaining()
         return {"answer": answer.model_dump()}
 
-    def finish_task(state):
+    def finish_task(state, deadline=deadline):
         tasks = state.get("tasks", [])
         item = dict(state["answer"])
         error = state.get("task_error", {})
@@ -430,11 +478,14 @@ def build_graph(agent, checkpointer, deadline: Deadline):
         ]
         results = [*state.get("results", []), item]
         entity_records = [*state.get("entity_records", []), *state.get("tool_records", [])]
+        task_evidence = [*state.get("task_evidence", []), snapshot_evidence(state)]
         index = state.get("task_index", 0) + 1
         if index < len(tasks):
             return {
                 "results": results,
+                "task_evidence": task_evidence,
                 "task_error": {},
+                "missing_dependencies": [],
                 "entity_records": entity_records,
                 "task_index": index,
                 "task": tasks[index],
@@ -452,8 +503,15 @@ def build_graph(agent, checkpointer, deadline: Deadline):
             }
         if len(results) == 1:
             return {"results": results, "entity_records": entity_records, "answer": item}
+        covered = {
+            i for index, task in enumerate(tasks)
+            if task.get("mode") == "synthesize" and results[index]["status"] == "answered"
+            for i in task.get("depends_on", [])
+            if results[i]["status"] == "answered"
+        }
+        visible_results = [r for i, r in enumerate(results) if i not in covered]
         sources = []
-        for result in results:
+        for result in visible_results:
             for source in result["sources"]:
                 if source not in sources:
                     sources.append(source)
@@ -468,7 +526,7 @@ def build_graph(agent, checkpointer, deadline: Deadline):
             )
         )
         answer = AgentAnswer(
-            content="\n\n".join(r["content"] for r in results),
+            content="\n\n".join(r["content"] for r in visible_results),
             status=status,
             task_results=[TaskResult(**t) for r in results for t in r.get("task_results", [])],
             sources=sources,
@@ -491,6 +549,7 @@ def build_graph(agent, checkpointer, deadline: Deadline):
         ("leave_prepare", leave_prepare),
         ("leave_execute", leave_execute),
         ("team_read", team_read),
+        ("onboarding_read", onboarding_read),
         ("jira_read", jira_read),
         ("tool_generate", tool_generate),
         ("tool_validate", tool_validate),
@@ -504,9 +563,31 @@ def build_graph(agent, checkpointer, deadline: Deadline):
     ]:
 
         def guarded(state, run=node, node_name=name):
+            started = monotonic()
             try:
+                if node_name in {
+                    "understand_request", "prepare", "rewrite_query", "review_evidence",
+                    "team_read", "onboarding_read", "jira_read", "tool_generate",
+                    "conversation_generate", "retrieve", "rerank", "context", "generate",
+                }:
+                    # Read nodes may outlive their wait, but hold their bounded slot.
+                    maximum = {
+                        "rerank": cfg.rerank_timeout,
+                        "retrieve": cfg.search_timeout,
+                        "team_read": cfg.tool_timeout,
+                        "onboarding_read": cfg.tool_timeout,
+                        "jira_read": cfg.tool_timeout,
+                        "context": cfg.tool_timeout,
+                    }.get(node_name)
+                    budget = Deadline.after(deadline.remaining(maximum))
+                    return reads.run(lambda: run(state, budget), budget)
                 return run(state)
             except AgentError as error:
+                if node_name == "rerank" and error.code in {
+                    "AGENT_TIMEOUT", "MODEL_UNAVAILABLE", "AGENT_BUSY", "AGENT_CONFIGURATION_ERROR",
+                }:
+                    return {"selected": state["candidates"][:cfg.context_chunks]}
+
                 if len(state.get("tasks", [])) < 2 or node_name == "finish_task":
                     raise
                 return {
@@ -515,6 +596,10 @@ def build_graph(agent, checkpointer, deadline: Deadline):
                     ),
                     "task_error": {"code": error.code, "retryable": error.retryable},
                 }
+
+            finally:
+                logger.info("agent node=%s elapsed_ms=%.0f", node_name,
+                            (monotonic() - started) * 1000)
 
         # Each failed subtask goes through the same durable finalization path.
         builder.add_node(name, guarded)
@@ -535,6 +620,8 @@ def build_graph(agent, checkpointer, deadline: Deadline):
         return {
             "conversation": "review_evidence",
             "team": "team_read",
+            "onboarding": "onboarding_read",
+            "synthesis": "tool_generate",
             "jira": "jira_read",
             "leave": "leave_prepare",
         }.get(state["prepared"].get("intent"), "rewrite_query")
@@ -548,6 +635,8 @@ def build_graph(agent, checkpointer, deadline: Deadline):
                 "finish_task",
                 "review_evidence",
                 "team_read",
+                "onboarding_read",
+                "tool_generate",
                 "jira_read",
                 "leave_prepare",
                 "rewrite_query",
@@ -571,6 +660,11 @@ def build_graph(agent, checkpointer, deadline: Deadline):
     )
     builder.add_conditional_edges(
         "team_read",
+        lambda s: "finish_task" if s.get("answer") else "review_evidence",
+        {"finish_task": "finish_task", "review_evidence": "review_evidence"},
+    )
+    builder.add_conditional_edges(
+        "onboarding_read",
         lambda s: "finish_task" if s.get("answer") else "review_evidence",
         {"finish_task": "finish_task", "review_evidence": "review_evidence"},
     )

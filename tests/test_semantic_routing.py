@@ -95,7 +95,7 @@ def scenario(monkeypatch):
             ]
         )
         monkeypatch.setattr(rag, "read_team", team)
-        monkeypatch.setattr(rag, "ensure_index", lambda *a: None)
+        monkeypatch.setattr("agent.search.retrieval.ensure_index", lambda *a: None)
         candidate = SearchCandidate(
             id=uuid4(),
             document_id=uuid4(),
@@ -107,8 +107,8 @@ def scenario(monkeypatch):
             version="1",
         )
         lexical = Mock(return_value=[candidate] if records else [])
-        monkeypatch.setattr(rag, "lexical_search", lexical)
-        monkeypatch.setattr(rag, "semantic_search", lambda *a: [])
+        monkeypatch.setattr("agent.search.retrieval.lexical_search", lexical)
+        monkeypatch.setattr("agent.search.retrieval.semantic_search", lambda *a: [])
         monkeypatch.setattr(rag, "rerank", lambda q, items, *a: items)
         monkeypatch.setattr(
             rag,
@@ -140,6 +140,7 @@ def test_indirect_people_question_uses_tool_descriptions(scenario):
         "read_jira",
         "search_documents",
         "read_conversation",
+        "read_onboarding",
     }
     assert selection["task"]["required_facts"] == ["Состав и роли участников"]
 
