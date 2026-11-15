@@ -85,6 +85,7 @@ def test_stop_new_question_resume_from_postgres(app, monkeypatch, semantic_model
     old = client.post("/api/messages", json={"text": "old", "client_request_id": key})
     assert old.status_code == 202
     old_id = old.json["user_message"]["id"]
+    started_at = old.json["user_message"]["processing_started_at"]
     assert entered.wait(3)
     assert (
         client.post("/api/messages", json={"text": "old", "client_request_id": key}).json[
@@ -96,7 +97,9 @@ def test_stop_new_question_resume_from_postgres(app, monkeypatch, semantic_model
     new = client.post("/api/messages", json={"text": "new", "client_request_id": str(uuid4())})
     assert new.status_code == 202
     wait_status(client, new.json["user_message"]["id"], "completed")
-    assert client.get(f"/api/messages/{old_id}").json["user_message"]["status"] == "processing"
+    active = client.get(f"/api/messages/{old_id}").json["user_message"]
+    assert active["status"] == "processing"
+    assert active["processing_started_at"] == started_at
     assert client.post(f"/api/messages/{old_id}/stop").json["user_message"]["status"] == "stopping"
     release.set()
     wait_status(client, old_id, "paused")
@@ -118,11 +121,14 @@ def test_stop_new_question_resume_from_postgres(app, monkeypatch, semantic_model
     assert client.post(f"/api/messages/{old_id}/resume").status_code == 202
     # Duplicate resume must not create a second worker/answer.
     client.post(f"/api/messages/{old_id}/resume")
-    wait_status(client, old_id, "completed")
+    completed = wait_status(client, old_id, "completed")
+    assert completed["assistant_message"]["processing_seconds"] >= 0
     assert calls.count("old") == 1
     assert calls.count("new") == 1
     page = client.get("/api/messages").json["messages"]
-    assert len([m for m in page if m["role"] == "assistant"]) == 2
+    answers = [m for m in page if m["role"] == "assistant"]
+    assert len(answers) == 2
+    assert completed["assistant_message"] in answers
 
 
 def test_control_cannot_access_another_user(app):
