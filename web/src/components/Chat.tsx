@@ -26,13 +26,24 @@ function safeUrl(url: string) {
   } catch { return undefined; }
 }
 
-function SourceLink({ source }: { source: Source }) {
-  const url = safeUrl(source.url);
-  if (!url) return null;
-  return <a className="source-link" href={url} target="_blank" rel="noopener noreferrer">
-    {source.title}<ArrowUpRight size={16} aria-hidden="true" />
-    {source.section && <span className="source-section">{source.section}</span>}
-  </a>;
+function MessageSources({ sources }: { sources: Source[] }) {
+  const links = sources.flatMap((source, index) => {
+    const url = safeUrl(source.url);
+    if (!url) return [];
+    return <a key={`${source.url}-${index}`} className="source-link" href={url} target="_blank" rel="noopener noreferrer">
+      {source.title}<ArrowUpRight size={16} aria-hidden="true" />
+      {source.section && <span className="source-section">{source.section}</span>}
+    </a>;
+  });
+
+  if (!links.length) return null;
+  if (links.length <= 2) {
+    return <div className="sources" aria-label="Источники">{links}</div>;
+  }
+  return <details className="sources-disclosure">
+    <summary>Источники ({links.length})</summary>
+    <div className="sources" aria-label="Источники">{links}</div>
+  </details>;
 }
 
 function DraftEditor({ id, disabled, onSave, onClose }: {
@@ -155,9 +166,7 @@ function ChatMessage({ message, onRetry, onLeaveDecision, onDeleteDraft, onEditD
       </ul>}
       {(message.draft_count ?? 0) > message.drafts.length && <small>Показаны первые {message.drafts.length}. После удаления появятся следующие.</small>}
     </section>}
-    {message.sources.length > 0 && <div className="sources" aria-label="Источники">
-      {message.sources.map((source, index) => <SourceLink key={`${source.url}-${index}`} source={source} />)}
-    </div>}
+    <MessageSources sources={message.sources} />
     {message.role === 'user' && message.status === 'failed' && <div className="message-failed">
       <span>{failedMessageText[message.error_code ?? ''] ?? 'Не удалось получить ответ'}</span>
       <button className="text-button" disabled={!onRetry} onClick={() => onRetry?.(message.id)}><RefreshCw size={14} />Повторить</button>

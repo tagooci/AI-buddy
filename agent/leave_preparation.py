@@ -4,10 +4,115 @@ import re
 from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from agent.clients.jira import JiraError
 from agent.clients.llm import LLMClient
 from agent.config import AgentConfig
 from agent.prompts import LEAVE_QUERY_PROMPT as QUERY_PROMPT
 from agent.schemas import AgentError, Deadline, HistoryMessage, LeaveRequest, PreparedQuery
+
+# Explicit requests to take leave; questions about policy still use normal routing.
+LEAVE_START = re.compile(
+    r"^(?:я\s+)?хочу\s+(?:взять|оформить|подать)\s+"
+    r"(?:(?:заявку\s+на)\s+)?"
+    r"(?:(?:учебный|ежегодный|оплачиваемый|неоплачиваемый)\s+)?"
+    r"(?:отгул|отпуск|отсутствие)\b",
+    re.I,
+)
+LEAVE_KIND_REPLY = re.compile(
+    r"(?:учебный отпуск|ежегодный оплачиваемый отпуск|отпуск за свой сч[её]т"
+    r"(?: \(без сохранения зарплаты\))?|отгул за работу в выходной или праздник|"
+    r"время отдыха за сверхурочную работу|донорский день отдыха)[.!]?",
+    re.I,
+)
+
+
+def is_leave_start(question: str) -> bool:
+    return bool(LEAVE_START.match(question.strip()))
+
+
+def leave_kind_reply(question: str) -> str | None:
+    text = question.strip()
+    return text.rstrip(".!") if LEAVE_KIND_REPLY.fullmatch(text) else None
+
+
+LEAVE_TIME_RANGE = re.compile(
+    r"(?P<day>[0-9]{1,2})\s+(?P<month>[а-яё]+)(?:\s+(?P<year>[0-9]{4})(?:\s+года?)?)?"
+    r"\s+с\s+(?P<start>[0-9]{1,2}(?::[0-9]{2})?)(?:\s+(?P<start_part>утра|дня|вечера|ночи))?"
+    r"\s+до\s+(?P<end>[0-9]{1,2}(?::[0-9]{2})?)(?:\s+(?P<end_part>утра|дня|вечера|ночи))?"
+    r"(?:\s+(?P<moscow>по московскому времени|мск))?[.!]?",
+    re.I,
+)
+MONTHS = (
+    "января",
+    "февраля",
+    "марта",
+    "апреля",
+    "мая",
+    "июня",
+    "июля",
+    "августа",
+    "сентября",
+    "октября",
+    "ноября",
+    "декабря",
+)
+
+
+def _leave_time(value, part):
+    hour, _, minute = value.partition(":")
+    hour = int(hour)
+    if part and 1 <= hour <= 12:
+        hour = hour % 12 + (12 if part.lower() in {"дня", "вечера"} else 0)
+    return hour, int(minute or "0")
+
+
+def _prepare_time_range(question, match, leave_profile):
+    def clarify(message):
+        return PreparedQuery(
+            query=question,
+            intent="leave",
+            needs_clarification=True,
+            clarification=message,
+        )
+
+    try:
+        zone_name = (
+            "Europe/Moscow"
+            if match["moscow"]
+            else (leave_profile() or {}).get("timeZone")
+            if leave_profile
+            else None
+        )
+        zone = ZoneInfo(zone_name) if zone_name else None
+    except (JiraError, ZoneInfoNotFoundError, ValueError, TypeError):
+        zone = None
+    if zone is None:
+        return clarify("Укажите часовой пояс для этого периода, например «по московскому времени».")
+
+    today = datetime.now(zone).date()
+    try:
+        year = int(match["year"]) if match["year"] else today.year
+        month = MONTHS.index(match["month"].lower()) + 1
+        day = int(match["day"])
+        start = datetime(
+            year, month, day, *_leave_time(match["start"], match["start_part"]), tzinfo=zone
+        )
+        end = datetime(year, month, day, *_leave_time(match["end"], match["end_part"]), tzinfo=zone)
+    except ValueError:
+        return clarify("Проверьте дату и время начала и окончания отсутствия.")
+    if not match["year"] and start.date() < today:
+        return clarify("Эта дата в текущем году уже прошла. Укажите год отсутствия.")
+    if end <= start:
+        return clarify("Время окончания должно быть позже начала. Уточните период отсутствия.")
+    return PreparedQuery(
+        query=question,
+        intent="leave",
+        leave=LeaveRequest(
+            action="draft",
+            starts_at=start.isoformat(),
+            ends_at=end.isoformat(),
+        ),
+    )
 
 
 def select_history(
@@ -99,13 +204,19 @@ def prepare_leave(
     ):
         return PreparedQuery(query=question[:2000], intent="jira")
     active = leave_session() if leave_session else None
+    if active and (kind := leave_kind_reply(question)):
+        return PreparedQuery(
+            query=question, intent="leave", leave=LeaveRequest(action="draft", kind=kind)
+        )
+    if active and (period := LEAVE_TIME_RANGE.fullmatch(question)):
+        return _prepare_time_range(question, period, leave_profile)
     # Leave forms need structured extraction even when document query rewriting is off.
     leave_context = " ".join([question, *(h.content for h in history[-4:])])
     is_leave = re.search(
         r"отгул|отпуск|отсутстви|\bзаявк|\bBQES-[0-9]+|Annual Leave", leave_context, re.IGNORECASE
     )
     is_leave = bool(is_leave or active)
-    new_leave = bool(
+    new_leave = is_leave_start(question) or bool(
         is_leave
         and re.match(
             r"^(?:давай(?:те)?\s+)?(?:создадим|создай|оформим|оформи|подадим|подай|"
@@ -212,8 +323,6 @@ def prepare_leave(
         return PreparedQuery(query=question[:2000])
     runtime = {}
     if is_leave and leave_profile is not None:
-        from agent.clients.jira import JiraError
-
         try:
             timezone = leave_profile().get("timeZone")
             if timezone:

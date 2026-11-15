@@ -110,3 +110,100 @@ def test_leave_dispatch_guard_survives_duplicate_confirmation():
         assert store.cancel(user, row["id"])["state"] == "sending"
     finally:
         engine.dispose()
+
+
+def test_explicit_request_and_kind_reply_stay_in_leave_draft(agent, monkeypatch):
+    from agent.schemas import HistoryMessage
+
+    question = "я хочу взять отгул 19 ноября"
+    extracted = PreparedQuery(
+        query=question,
+        intent="documents",
+        leave=LeaveRequest(
+            action="fields",
+            summary="Отгул 19 ноября",
+        ),
+    )
+    agent.llm.structured.side_effect = None
+    agent.llm.structured.return_value = extracted
+    agent.leave_store = SimpleNamespace(collecting=Mock(return_value=None))
+    execute = Mock(
+        return_value=AgentAnswer(
+            content="Уточните данные заявки.",
+            status="needs_clarification",
+            sources=[],
+            basis="tools",
+        )
+    )
+    monkeypatch.setattr(graph, "run_leave", execute)
+
+    assert agent.answer(question, []).status == "needs_clarification"
+    first = execute.call_args.args[1]
+    assert (first.action, first.fresh, first.summary) == ("draft", True, "Отгул 19 ноября")
+    assert agent.llm.structured.call_args.args[1]["question"] == question
+    agent.llm.structured.assert_called_once()
+
+    agent.leave_store.collecting.return_value = {"payload": {"summary": first.summary}}
+    agent.llm.structured.reset_mock()
+    history = [HistoryMessage(role="user", content=question)]
+    assert agent.answer("учебный отпуск", history).status == "needs_clarification"
+    reply = execute.call_args.args[1]
+    assert (reply.action, reply.fresh, reply.kind) == ("draft", False, "учебный отпуск")
+    assert not reply.confirmation_id
+    agent.llm.structured.assert_not_called()
+    agent.connect.assert_not_called()
+
+
+def test_leave_policy_question_still_uses_normal_routing_during_draft(agent, monkeypatch):
+    agent.leave_store = SimpleNamespace(collecting=Mock(return_value={"payload": {}}))
+    prepare = Mock(
+        return_value=PreparedQuery(
+            query="правила",
+            needs_clarification=True,
+            clarification="О каком правиле вопрос?",
+        )
+    )
+    monkeypatch.setattr(graph, "prepare", prepare)
+    result = agent.answer("Какие правила учебного отпуска?", [])
+    assert result.status == "needs_clarification"
+    prepare.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("period", "offset"),
+    [
+        ("19 ноября с 9 утра до 18 вечера", "+01:00"),
+        ("19 ноября с 9:00 до 18:00 по московскому времени", "+03:00"),
+    ],
+)
+def test_draft_accepts_same_day_period_without_model(agent, monkeypatch, period, offset):
+    from datetime import datetime
+
+    agent.leave_store = SimpleNamespace(
+        collecting=Mock(return_value={"payload": {"kind": "учебный отпуск"}})
+    )
+    profile = Mock(return_value={"timeZone": "Europe/Zurich"})
+    agent.jira_factory = lambda deadline: SimpleNamespace(client=SimpleNamespace(myself=profile))
+    monkeypatch.setattr(
+        "agent.leave_preparation.datetime",
+        Mock(
+            side_effect=datetime,
+            now=Mock(return_value=datetime(2026, 11, 15)),
+        ),
+    )
+    execute = Mock(
+        return_value=AgentAnswer(
+            content="Проверьте черновик.",
+            status="needs_clarification",
+            sources=[],
+            basis="tools",
+        )
+    )
+    monkeypatch.setattr(graph, "run_leave", execute)
+    assert agent.answer(period, []).content == "Проверьте черновик."
+    request = execute.call_args.args[1]
+    assert request.action == "draft" and not request.fresh
+    assert request.starts_at == f"2026-11-19T09:00:00{offset}"
+    assert request.ends_at == f"2026-11-19T18:00:00{offset}"
+    agent.llm.structured.assert_not_called()
+    assert profile.call_count == int(offset == "+01:00")
