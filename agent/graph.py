@@ -68,6 +68,11 @@ PR_FAILED_CHECKS = re.compile(
     r"\s+в\s+PR\s*[#№]?\s*[1-9][0-9]{0,9}[?!.\s]*",
     re.I,
 )
+PR_REVIEW_QUESTION = re.compile(
+    r"\s*(?:а\s+)?кто\s+(?:одобрил|апрувнул|отклонил|запросил\s+правки)\s+"
+    r"(?:в\s+)?(?:PR|пул[- ]?реквест)\s*[#№]?\s*[1-9][0-9]{0,9}[?!.\s]*",
+    re.I,
+)
 PR_ORDINAL = re.compile(
     r"\s*(?:а\s+)?(?:кто(?:\s+и\s+когда)?\s+закрыл|что\s+(?:там\s+)?с)\s+"
     r"(перв|втор|трет)[а-яё]+(?:\s+(?:PR|пул[- ]?реквест\w*))?"
@@ -208,7 +213,10 @@ def build_graph(agent, checkpointer, deadline: Deadline):
             )
             prepared = PreparedQuery(intent="github", query=question, github=github)
             return {"prepared": prepared.model_dump()}
-        if PR_NUMBER_LIST.fullmatch(question) or PR_CI_QUESTION.fullmatch(question):
+        if any(
+            pattern.fullmatch(question)
+            for pattern in (PR_NUMBER_LIST, PR_CI_QUESTION, PR_REVIEW_QUESTION)
+        ):
             prepared = PreparedQuery(intent="github", query=question)
             return {"prepared": prepared.model_dump()}
         ordinal = PR_ORDINAL.fullmatch(question)

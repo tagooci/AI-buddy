@@ -287,12 +287,12 @@ def test_github_latest_reports_closed_pr_and_links(tool_agent, semantic_model, m
     ],
 )
 def test_github_review_decisions(states, expected):
-    from agent.tools.github import _status
+    from agent.tools.github import _review_decisions, _status
 
     pr = {"state": "open", "draft": False, "merged": False}
     reviews = [{"state": state, "user": {"login": "reviewer"}} for state in states]
 
-    assert _status(pr, reviews) == expected
+    assert _status(pr, _review_decisions(reviews)) == expected
 
 
 @pytest.mark.parametrize(
@@ -508,3 +508,39 @@ def test_github_failed_checks_show_names_without_error_text(tool_agent, monkeypa
         "/repos/example/notes/pulls/7", f"/repos/example/notes/commits/{sha}/check-runs"
     ]
     download.assert_not_called()
+
+
+def test_github_displays_current_reviewer_decisions_with_links(tool_agent, monkeypatch):
+    from agent.tools import github
+
+    agent = tool_agent
+    agent.github_reader = lambda request, budget: github.read_github_for_demo_user(
+        agent.user_id, agent.user_id, request, budget
+    )
+    monkeypatch.setenv("GITHUB_DEMO_REPOSITORY", "example/notes")
+    monkeypatch.setenv("GITHUB_DEMO_AUTHOR", "intern")
+    path = "/repos/example/notes/pulls/1"
+    reviews = [
+        {"id": 1, "state": "CHANGES_REQUESTED", "user": {"login": "anna"}},
+        {"id": 2, "state": "APPROVED", "user": {"login": "anna"}},
+        {"id": 3, "state": "CHANGES_REQUESTED", "user": {"login": "boris"}, "body": "Add a test"},
+        {"id": 4, "state": "APPROVED", "user": {"login": "ivan"}},
+        {"id": 5, "state": "DISMISSED", "user": {"login": "ivan"}},
+    ]
+    responses = {
+        path: {"title": "Notes", "state": "open", "merged": False, "draft": False},
+        f"{path}/reviews": reviews,
+        f"{path}/comments": [],
+        "/repos/example/notes/issues/1/comments": [],
+    }
+    monkeypatch.setattr(github, "_read", Mock(side_effect=lambda path, deadline, **kw: responses[path]))
+
+    answer = validate_answer(agent.answer("Кто запросил правки в PR #1?", []))
+
+    assert "**Одобрили** · anna." in answer.content
+    assert "**Запросили правки** · boris." in answer.content
+    assert "ivan" not in answer.content
+    assert "Add a test" in answer.content
+    assert [source.url.split("#")[-1] for source in answer.sources[1:]] == [
+        "pullrequestreview-2", "pullrequestreview-3",
+    ]

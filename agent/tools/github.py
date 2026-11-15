@@ -76,22 +76,30 @@ def _my_pulls(path, author, deadline, *, state="all"):
             yield item
 
 
-def _status(pr, reviews):
+REVIEW_DECISIONS = {"APPROVED": "Одобрение", "CHANGES_REQUESTED": "Запрос правок"}
+
+
+def _review_decisions(reviews):
+    decisions = {}
+    for review in reviews:  # GitHub returns reviews in chronological order.
+        state = review["state"]
+        login = (review.get("user") or {}).get("login")
+        if login and (state in REVIEW_DECISIONS or state == "DISMISSED"):
+            decisions[login.casefold()] = review
+    return [review for review in decisions.values() if review["state"] in REVIEW_DECISIONS]
+
+
+def _status(pr, decisions):
     if pr["merged"]:
         return "влит"
     if pr["state"] == "closed":
         return "закрыт без слияния"
     if pr["draft"]:
         return "черновик"
-    decisions = {}
-    for review in reviews:  # GitHub returns reviews in chronological order.
-        if review["state"] in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}:
-            reviewer = review.get("user")
-            if reviewer:
-                decisions[reviewer["login"].casefold()] = review["state"]
-    if "CHANGES_REQUESTED" in decisions.values():
+    states = {review["state"] for review in decisions}
+    if "CHANGES_REQUESTED" in states:
         return "запрошены правки"
-    if "APPROVED" in decisions.values():
+    if "APPROVED" in states:
         return "получено одобрение, PR открыт"
     return "открыт, решения по ревью нет"
 
@@ -268,7 +276,10 @@ def _attention(base, repo, author, deadline):
             incomplete = False
             try:
                 reviews = _pages(f"{base}/pulls/{number}/reviews", deadline)
-                if _status({**pr, "merged": False, "draft": False}, reviews) == "запрошены правки":
+                if (
+                    _status({**pr, "merged": False, "draft": False}, _review_decisions(reviews))
+                    == "запрошены правки"
+                ):
                     reasons.append("запрошены правки")
             except AgentError:
                 incomplete = True
@@ -355,12 +366,32 @@ def read_github_for_demo_user(user_id, demo_user_id, request, deadline):
         reviews = list(_pages(f"{path}/reviews", deadline))
         inline = list(_pages(f"{path}/comments", deadline))
         discussion = list(_pages(f"{base}/issues/{number}/comments", deadline))
-        status = _status(pr, reviews)
+        decisions = _review_decisions(reviews)
+        status = _status(pr, decisions)
         heading = f"PR #{number} «{pr['title'][:250]}» — {status}"
         body = [f"**{_plain(heading, 360)}**"]
         if status == "закрыт без слияния":
             body.append(_closure_details(base, number, pr, deadline))
         sources = [_source(repo, number, "GitHub", "\n".join([heading, *body[1:]]))]
+        decision_ids = set()
+        for state, verb in (("APPROVED", "Одобрили"), ("CHANGES_REQUESTED", "Запросили правки")):
+            matching = [review for review in decisions if review["state"] == state]
+            if not matching:
+                continue
+            logins = ", ".join(_plain(review["user"]["login"], 100) for review in matching)
+            body.append(f"**{verb}** · {logins}.")
+            for review in matching:
+                review_id = review.get("id")
+                if type(review_id) is int and review_id > 0:
+                    decision_ids.add(review_id)
+                    label = REVIEW_DECISIONS[state]
+                    quote = f"{label} · {review['user']['login']}"
+                    sources.append(
+                        _source(repo, number, label, quote, f"#pullrequestreview-{review_id}")
+                    )
+        if not decisions and pr["state"] == "closed":
+            body.append("Действующих одобрений и запросов правок нет.")
+        has_comments = False
         groups = (
             ("Ревью", "pullrequestreview-", (r for r in reviews if r["state"] != "PENDING")),
             ("Комментарий к коду", "discussion_r", inline),
@@ -374,11 +405,13 @@ def read_github_for_demo_user(user_id, demo_user_id, request, deadline):
                 comment_id = entry["id"]
                 if type(comment_id) is not int or comment_id < 1:
                     raise ValueError("Invalid comment ID")
+                has_comments = True
                 body.append(f"- {label} · {_plain(quote, 500)}")
-                sources.append(_source(repo, number, label, quote, f"#{anchor}{comment_id}"))
+                if anchor != "pullrequestreview-" or comment_id not in decision_ids:
+                    sources.append(_source(repo, number, label, quote, f"#{anchor}{comment_id}"))
             if len(comments) > 3:
                 body.append(f"- {label} · показаны последние 3 из {len(comments)}.")
-        if len(sources) == 1:
+        if not has_comments:
             body.append("Текстовых комментариев к PR нет.")
             if status == "закрыт без слияния":
                 body.append("Причина закрытия в комментариях не указана.")
