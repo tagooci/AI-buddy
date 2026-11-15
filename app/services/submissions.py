@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.errors import ApiError
 from app.extensions import db
-from app.models import Message, MessageRequest, MessageSource
+from app.models import Message, MessageRequest, MessageSource, utc_now
 from app.recovery import (
     interrupted_error,
     processing_expired,
@@ -147,14 +147,17 @@ def _finish(pending: PendingMessage, result: AgentAnswer) -> dict[str, Any]:
             raise ApiError("REQUEST_IN_PROGRESS", "Состояние обработки изменилось.", 409)
         else:
             question = attempt.user_message
+            finished_at = utc_now()
             answer = Message(
                 user_id=question.user_id,
                 role="assistant",
                 content=result.content,
                 status=result.status,
-                answer_details={"tasks": [t.model_dump() for t in result.task_results]}
-                if result.task_results
-                else None,
+                created_at=finished_at,
+                answer_details={
+                    "processing_seconds": max(0, int((finished_at - attempt.created_at).total_seconds())),
+                    "tasks": [t.model_dump() for t in result.task_results],
+                },
                 reply_to_id=question.id,
                 leave_action=(
                     {"kind": "draft_preview", "draft_id": result.leave_draft_id}

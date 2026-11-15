@@ -22,6 +22,9 @@ interface MessageBase {
   content: string;
   sources: Source[];
   created_at: string;
+  reply_to_id?: string;
+  processing_started_at?: string;
+  processing_seconds?: number;
   partial?: boolean;
   task_results?: { question: string; state: "complete" | "needs_input" | "unavailable" | "insufficient"; content: string; error_code: string | null; retryable: boolean }[];
   confirmation?: { state: LeaveState; summary?: string };

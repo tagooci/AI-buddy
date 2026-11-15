@@ -362,6 +362,18 @@ components:
           type: string
           format: date-time
           description: Время создания в UTC.
+        reply_to_id:
+          type: string
+          format: uuid
+          description: Идентификатор вопроса, на который отвечает сообщение.
+        processing_started_at:
+          type: string
+          format: date-time
+          description: Время начала активной попытки обработки.
+        processing_seconds:
+          type: integer
+          minimum: 0
+          description: Секунды от начала успешной попытки до сохранения ответа.
       oneOf:
         - properties:
             role:

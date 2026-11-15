@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import type { ChatView, Message, Source, DraftValues, DraftEditorData } from '../types';
 import { chatApi } from '../api';
+import { SnakeGame } from './SnakeGame';
 import { DraftSelect, DraftDateTime } from './DraftFields';
 
 interface ChatProps {
@@ -83,10 +84,30 @@ function DraftEditor({ id, disabled, onSave, onClose }: {
   </div>;
 }
 
+function ThinkingTimer({ startedAt, onPlay }: { startedAt?: string; onPlay?: () => void }) {
+  const [mountedAt] = useState(Date.now);
+  const [now, setNow] = useState(Date.now);
+  const start = startedAt ? Date.parse(startedAt) : mountedAt;
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 250);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const seconds = Math.max(0, Math.floor((now - start) / 1000));
+  return <div className="processing thinking-time">
+    <span className="typing-dots" aria-hidden="true"><i /><i /><i /></span>
+    <span role="status">Думаю</span><span>{seconds} с</span>
+    {onPlay && <button type="button" className="text-button snake-launch" onClick={onPlay}>Играть в змейку</button>}
+  </div>;
+}
+
 function ChatMessage({ message, onRetry, onLeaveDecision, onDeleteDraft, onEditDraft, deletingDraft, disabled }: {
   message: Message; onRetry?: ChatProps['onRetry']; onLeaveDecision: ChatProps['onLeaveDecision']; onDeleteDraft: ChatProps['onDeleteDraft']; onEditDraft: ChatProps['onEditDraft']; deletingDraft?: string; disabled: boolean;
 }) {
   const [editingTitle, setEditingTitle] = useState(false);
+  const unavailable = message.task_results?.some(task => task.state === 'unavailable');
+  const timedOut = message.task_results?.some(task => task.error_code === 'AGENT_TIMEOUT');
   let content = message.content;
   if (message.confirmation?.summary) {
     const summary = message.confirmation.summary;
@@ -100,8 +121,13 @@ function ChatMessage({ message, onRetry, onLeaveDecision, onDeleteDraft, onEditD
         components={{ a: ({ href, children }) => <a href={safeUrl(href ?? '')} target="_blank" rel="noopener noreferrer">{children}</a> }}
       >{content}</ReactMarkdown>}
     </div>
-    {message.role === 'assistant' && message.status !== 'answered' && !message.confirmation && <span className="answer-status">
-      {message.status === 'needs_clarification' ? 'Нужно уточнение' : 'Недостаточно информации в базе знаний'}
+    {message.role === 'assistant' && message.processing_seconds !== undefined &&
+      <span className="answer-time">Время ответа · {message.processing_seconds < 1 ? 'менее 1' : message.processing_seconds} с</span>}
+    {message.role === 'assistant' && (message.status !== 'answered' || timedOut) && !message.confirmation && <span className="answer-status">
+      {message.status === 'needs_clarification' ? 'Нужно уточнение'
+        : timedOut ? (message.status === 'answered' ? 'Истекло время ожидания части ответа' : 'Истекло время ожидания ответа')
+        : unavailable ? 'Не удалось получить ответ'
+        : 'Недостаточно информации в базе знаний'}
     </span>}
     {message.role === 'assistant' && message.confirmation?.state === 'draft' && <div className="draft-title-editor">
       {editingTitle ? <DraftEditor id={message.id} disabled={disabled} onSave={onEditDraft} onClose={() => setEditingTitle(false)} />
@@ -155,6 +181,18 @@ function dateLabel(timestamp: string) {
 
 export function Chat({ view, onSend, onRetry, onRefresh, onLoadMore, onResume, onControl, onLeaveDecision, onDeleteDraft, onEditDraft }: ChatProps) {
   const [draft, setDraft] = useState('');
+  const [snakeRequest, setSnakeRequest] = useState<string | null>(null);
+  const composerInput = useRef<HTMLTextAreaElement>(null);
+  const snakeStatus = view.messages.find(message => message.id === snakeRequest)?.status;
+  const snakeAnswerVisible = view.messages.some(message =>
+    message.role === 'assistant' && message.reply_to_id === snakeRequest);
+  const snakeNoticeStatus = snakeAnswerVisible ? 'completed' :
+    snakeStatus === 'completed' ? undefined : snakeStatus;
+
+  function closeSnake() {
+    setSnakeRequest(null);
+    requestAnimationFrame(() => composerInput.current?.focus());
+  }
   const conversation = useRef<HTMLDivElement>(null);
   const prependScroll = useRef<{ height: number; top: number } | undefined>(undefined);
   const followBottom = useRef(true);
@@ -226,10 +264,15 @@ export function Chat({ view, onSend, onRetry, onRefresh, onLoadMore, onResume, o
           <ChatMessage message={message} onRetry={view.canResume ? undefined : onRetry}
             onLeaveDecision={onLeaveDecision} onDeleteDraft={onDeleteDraft} onEditDraft={onEditDraft} deletingDraft={view.deletingDraft}
             disabled={busy || view.canResume || Boolean(view.deletingDraft) || Boolean(view.renamingDraft)} />
+          {message.role === 'user' && (message.status === 'processing' || message.status === 'stopping') &&
+            <ThinkingTimer key={message.processing_started_at ?? message.id}
+              startedAt={message.processing_started_at ?? message.created_at}
+              onPlay={message.status === 'processing' ? () => setSnakeRequest(message.id) : undefined} />}
         </div>)}
       </div>
       {view.pendingText && <article className="message message-user" aria-label="Отправляемый вопрос"><div className="message-body"><p>{view.pendingText}</p></div></article>}
-      {view.phase === 'processing' && <div className="processing" role="status"><span className="typing-dots"><i /><i /><i /></span>Готовлю ответ…</div>}
+      {view.phase === 'processing' && !view.messages.some(m => m.role === 'user' &&
+        (m.status === 'processing' || m.status === 'stopping')) && <ThinkingTimer />}
     </div>
 
     {view.error && <div className="error-banner" role="alert">
@@ -244,7 +287,7 @@ export function Chat({ view, onSend, onRetry, onRefresh, onLoadMore, onResume, o
 
     <form className="composer" onSubmit={submit}>
       <label className="sr-only" htmlFor="message">Сообщение AI Buddy</label>
-      <textarea id="message" rows={1} placeholder="Написать AI Buddy" value={draft}
+      <textarea ref={composerInput} id="message" rows={1} placeholder="Написать AI Buddy" value={draft}
         onChange={event => setDraft(event.target.value)}
         onKeyDown={event => {
           if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); submit(event); }
@@ -253,5 +296,6 @@ export function Chat({ view, onSend, onRetry, onRefresh, onLoadMore, onResume, o
         {canSend || !currentRun ? <ArrowUp size={23} /> : currentRun.status === 'paused' ? <Play size={22} /> : <Square size={20} />}
       </button>
     </form>
+    {snakeRequest && <SnakeGame requestStatus={snakeNoticeStatus} onClose={closeSnake} />}
   </main>;
 }

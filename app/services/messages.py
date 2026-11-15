@@ -13,7 +13,7 @@ from agent.leave_presentation import display_date
 from agent.leave_store import leave_operations
 from app.errors import ApiError
 from app.extensions import db
-from app.models import Message
+from app.models import Message, MessageRequest
 from app.recovery import recover_expired_requests
 
 
@@ -113,8 +113,22 @@ def serialize_message(message: Message) -> dict[str, Any]:
         ],
         "created_at": message.created_at.astimezone(UTC).isoformat().replace("+00:00", "Z"),
     }
-    if message.answer_details:
-        result["task_results"] = message.answer_details.get("tasks", [])
+    if message.reply_to_id is not None:
+        result["reply_to_id"] = str(message.reply_to_id)
+    if message.role == "user" and message.status in {"processing", "stopping"}:
+        started_at = db.session.scalar(
+            select(MessageRequest.created_at).where(
+                MessageRequest.user_message_id == message.id,
+                MessageRequest.state.in_(["processing", "stopping"]),
+            )
+        )
+        if started_at is not None:
+            result["processing_started_at"] = started_at.astimezone(UTC).isoformat()
+    details = message.answer_details or {}
+    if "processing_seconds" in details:
+        result["processing_seconds"] = details["processing_seconds"]
+    if details.get("tasks"):
+        result["task_results"] = details["tasks"]
         result["partial"] = any(t["state"] != "complete" for t in result["task_results"])
     if confirmation is not None:
         result["confirmation"] = confirmation

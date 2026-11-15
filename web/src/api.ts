@@ -29,6 +29,11 @@ function message(value: unknown): value is Message {
     && (value.confirmation === undefined || confirmation(value.confirmation))
     && typeof value.id === 'string' && typeof value.content === 'string'
     && typeof value.created_at === 'string' && Number.isFinite(Date.parse(value.created_at))
+    && (value.reply_to_id === undefined || typeof value.reply_to_id === 'string')
+    && (value.processing_started_at === undefined || (typeof value.processing_started_at === 'string'
+      && Number.isFinite(Date.parse(value.processing_started_at))))
+    && (value.processing_seconds === undefined || (typeof value.processing_seconds === 'number'
+      && Number.isSafeInteger(value.processing_seconds) && value.processing_seconds >= 0))
     && typeof value.status === 'string' && statuses.includes(value.status)
     && Array.isArray(value.sources) && value.sources.every(source => object(source)
       && ['title', 'section', 'url'].every(key => typeof source[key] === 'string'));

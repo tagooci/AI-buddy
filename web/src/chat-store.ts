@@ -34,6 +34,7 @@ export class ChatStore {
   private locked = false;
   private submitting = false;
   private active = false;
+  private readonly awaitingAnswers = new Set<string>();
   private timer?: ReturnType<typeof setTimeout>;
   private readonly api: ChatApi;
   private readonly storage?: OutboxStorage;
@@ -74,7 +75,7 @@ export class ChatStore {
   };
 
   private processing() {
-    return this.view.messages.some(message => message.role === 'user' && ['processing', 'stopping'].includes(message.status));
+    return this.awaitingAnswers.size > 0;
   }
 
   private schedulePoll() {
@@ -90,14 +91,34 @@ export class ChatStore {
       this.initialized = true;
       this.update({ hasMore: page.has_more });
     }
-    this.update({ messages: mergeMessages(this.view.messages, page.messages) });
+    this.applyMessages(page.messages);
+  }
+
+  private applyMessages(incoming: Message[]) {
+    const messages = mergeMessages(this.view.messages, incoming);
+    const answered = new Set(messages.flatMap(message =>
+      message.role === 'assistant' && message.reply_to_id ? [message.reply_to_id] : []));
+    for (const message of incoming) {
+      if (message.role !== 'user') continue;
+      if (message.status === 'processing' || message.status === 'stopping' ||
+          (message.status === 'completed' && !answered.has(message.id))) {
+        this.awaitingAnswers.add(message.id);
+      } else {
+        this.awaitingAnswers.delete(message.id);
+      }
+    }
+    for (const id of answered) this.awaitingAnswers.delete(id);
+    this.update({ messages });
   }
 
   private async loadLatest() {
     this.applyPage(await this.api.history());
-    const watched = this.view.messages.filter(m => m.role === 'user' && ['processing', 'stopping'].includes(m.status));
-    const results = await Promise.all(watched.map(m => this.api.status(m.id)));
-    for (const pair of results) this.applyResult(pair);
+    const results = await Promise.allSettled([...this.awaitingAnswers].map(id => this.api.status(id)));
+    for (const result of results) {
+      if (result.status === 'fulfilled') this.applyResult(result.value);
+    }
+    const failed = results.find(result => result.status === 'rejected');
+    if (failed?.status === 'rejected') throw failed.reason;
     const cards = this.view.messages.filter(m => m.role === 'assistant' && m.confirmation
       && ['draft', 'sending', 'cancelled', 'collecting'].includes(m.confirmation.state));
     const states = await Promise.all(cards.map(async m => ({ ...m, confirmation: await this.api.leaveState(m.id) })));
@@ -202,8 +223,10 @@ export class ChatStore {
   };
 
   private applyResult(pair: Awaited<ReturnType<ChatApi['submit']>>) {
-    this.update({ messages: mergeMessages(this.view.messages,
-      [pair.user_message, ...(pair.assistant_message ? [pair.assistant_message] : [])]) });
+    this.applyMessages([
+      pair.user_message,
+      ...(pair.assistant_message ? [{ ...pair.assistant_message, reply_to_id: pair.user_message.id }] : []),
+    ]);
   }
 
   control = async (id: string, action: 'stop' | 'resume'): Promise<void> => {
