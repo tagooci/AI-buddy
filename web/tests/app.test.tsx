@@ -26,7 +26,7 @@ test('открывает историю и принимает новый воп�
   vi.stubGlobal('fetch', fetch);
   render(<App />);
   await screen.findByText('Думаю');
-  expect(button('Сбросить контекст').disabled).toBe(true);
+  expect(screen.queryByRole('button', { name: 'Сбросить контекст' })).toBeNull();
 
   fireEvent.change(composer(), { target: { value: 'Второй вопрос' } });
   fireEvent.keyDown(composer(), { key: 'Enter', shiftKey: true });
@@ -103,7 +103,7 @@ test('восстанавливает отправку после перезаг�
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
-test('подгружает старые сообщения и сбрасывает контекст с сохранением ленты', async () => {
+test('подгружает старые сообщения и сохраняет новые в ленте', async () => {
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (url.startsWith('/api/adaptation')) return json(checklist());
     if (url === '/api/messages?limit=20') return json(history([
@@ -113,7 +113,6 @@ test('подгружает старые сообщения и сбрасывае
       ] }),
     ], 'older'));
     if (url === '/api/messages?limit=20&before=older') return json(history([question('Ранний вопрос', 'completed')]));
-    if (url === '/api/messages/reset-context') return json({ status: 'ok' });
     throw new Error(`Unexpected request: ${url}`);
   }));
   render(<App />);
@@ -122,9 +121,7 @@ test('подгружает старые сообщения и сбрасывае
   expect(screen.queryByText('Локальный источник')).toBeNull();
   fireEvent.click(button('Загрузить предыдущие сообщения'));
   await screen.findByText('Ранний вопрос');
-  fireEvent.click(button('Сбросить контекст'));
-  await screen.findByText('Контекст сброшен');
-  expect(screen.getByText('Ранний вопрос')).toBeTruthy();
+  expect(screen.getByRole('link', { name: /Тестовый Playbook/ })).toBeTruthy();
 });
 
 test('находит готовый ответ вне страницы истории после повтора вопроса', async () => {
@@ -160,7 +157,7 @@ test('находит готовый ответ вне страницы исто�
   expect(screen.queryByText('Думаю')).toBeNull();
 });
 
-test('возобновляет приостановленный запрос и сообщает об ошибке сброса контекста', async () => {
+test('возобновляет приостановленный запрос и показывает ответ с уточнением', async () => {
   let paused = true;
   const fetch = vi.fn(async (url: string, init: RequestInit) => {
     if (url.startsWith('/api/adaptation')) return json(checklist());
@@ -174,17 +171,13 @@ test('возобновляет приостановленный запрос и 
         assistant_message: answer('fixture-answer', { status: 'needs_clarification', processing_seconds: 0 }),
       });
     }
-    if (url === '/api/messages/reset-context') return json({}, 503);
     throw new Error(`Unexpected request: ${url}`);
   });
   vi.stubGlobal('fetch', fetch);
   render(<App />);
   await screen.findByRole('button', { name: 'Продолжить работу агента' });
-  expect(button('Сбросить контекст').disabled).toBe(true);
   fireEvent.click(button('Продолжить работу агента'));
   await screen.findByText('Нужно уточнение');
   expect(screen.getByText('Время ответа · менее 1 с')).toBeTruthy();
-  fireEvent.click(button('Сбросить контекст'));
-  await screen.findByText('Не удалось подтвердить сброс контекста');
   expect(screen.getByText('Тестовый ответ')).toBeTruthy();
 });
