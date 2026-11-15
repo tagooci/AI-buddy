@@ -149,12 +149,6 @@ def _check_runs(base, sha, deadline):
 
 
 FAILED_CHECKS = {"failure", "timed_out", "action_required", "startup_failure"}
-LOG_LIMIT = 512 * 1024
-ERROR_LINE = re.compile(
-    r"^(?:[\w./ -]+:\d+(?::\d+)?:\s+[A-Z]\d{3}\b|"
-    r"\s*(?:E\s+)?[A-Za-z]*Error:\s+|FAIL: |FAILED\s+[^ (]|##\[error\])"
-)
-LOG_TOKEN = re.compile(r"(?:github_pat_|gh[pousr]_)[A-Za-z0-9_]+")
 
 
 def _head_sha(pr):
@@ -168,37 +162,7 @@ def _failed(check):
     return check["status"] == "completed" and check["conclusion"] in FAILED_CHECKS
 
 
-def _job_errors(base, check, deadline):
-    # Build the API path from the job ID of a GitHub Actions URL in this repository.
-    path = urlsplit(check.get("html_url") or "")
-    job = re.fullmatch(
-        re.escape(base.removeprefix("/repos")) + r"/actions/runs/\d+/job/(\d+)", path.path, re.I
-    )
-    if path.scheme != "https" or path.netloc != "github.com" or not job:
-        return []
-    request = Request(f"https://api.github.com{base}/actions/jobs/{job[1]}/logs")
-    if token := os.getenv("GITHUB_DEMO_TOKEN", "").strip():
-        request.add_unredirected_header("Authorization", f"Bearer {token}")
-    try:
-        with urlopen(request, timeout=deadline.remaining(8)) as response:
-            raw = response.read(LOG_LIMIT + 1)
-        deadline.remaining()
-    except (URLError, OSError, AgentError):
-        return []
-    if len(raw) > LOG_LIMIT:
-        return []
-    excerpts = []
-    for line in raw.decode("utf-8", errors="replace").splitlines():
-        line = re.sub(r"^\d{4}-\d{2}-\d{2}T\S+\s+", "", line)
-        line = re.sub(r"\x1b\[[0-9;]*m", "", line).strip()
-        if ERROR_LINE.match(line):
-            line = LOG_TOKEN.sub("[скрыто]", line)
-            if line not in excerpts:
-                excerpts.append(line)
-    return [_plain(line, 300) for line in excerpts[-5:]]
-
-
-def _ci_answer(base, repo, number, pr, deadline, *, failure_details=False):
+def _ci_answer(base, repo, number, pr, deadline, *, failed_checks_only=False):
     sha = _head_sha(pr)
     heading = f"CI в PR #{number} · коммит {sha[:7]}"
     lines = [f"**{_plain(heading, 120)}**"]
@@ -212,6 +176,8 @@ def _ci_answer(base, repo, number, pr, deadline, *, failure_details=False):
         if check["id"] in seen:
             continue
         seen.add(check["id"])
+        if failed_checks_only and not _failed(check):
+            continue
         state = check["status"]
         status = (
             CHECK_CONCLUSIONS.get(check["conclusion"], "результат неизвестен")
@@ -220,19 +186,14 @@ def _ci_answer(base, repo, number, pr, deadline, *, failure_details=False):
         )
         label = f"{check['name']} — {status}"
         lines.append(f"- {_plain(label, 250)}")
-        if failure_details and _failed(check):
-            errors = _job_errors(base, check, deadline)
-            lines.extend(f"  - {line}" for line in errors)
-            if not errors:
-                lines.append(
-                    "  - Детали ошибки доступны в журнале задания GitHub, если он сохранился."
-                )
         url = check.get("html_url") or ""
         parts = urlsplit(url)
         if parts.scheme == "https" and parts.netloc == "github.com":
             sources.append(_source(repo, number, _plain(check["name"], 150), label, url=url))
     if not seen:
         lines.append("Для этого коммита GitHub не вернул запусков проверок.")
+    elif failed_checks_only and len(lines) == 1:
+        lines.append("На этом коммите пока нет упавших проверок.")
     return AgentAnswer(
         content="\n".join(lines[:1] + [""] + lines[1:]),
         status="answered",
@@ -387,9 +348,9 @@ def read_github_for_demo_user(user_id, demo_user_id, request, deadline):
             raise ValueError("Invalid PR number")
         path = f"{base}/pulls/{number}"
         pr = _read(path, deadline)
-        if request.checks or request.failure_details:
+        if request.checks or request.failed_checks_only:
             return _ci_answer(
-                base, repo, number, pr, deadline, failure_details=request.failure_details
+                base, repo, number, pr, deadline, failed_checks_only=request.failed_checks_only
             )
         reviews = list(_pages(f"{path}/reviews", deadline))
         inline = list(_pages(f"{path}/comments", deadline))

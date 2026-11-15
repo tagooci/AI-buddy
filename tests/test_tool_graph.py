@@ -474,23 +474,37 @@ def test_github_attention_filters_open_pulls_and_keeps_reasons(tool_agent, monke
     assert read.call_args_list[0].kwargs["state"] == "open"
 
 
-def test_github_failure_details_extracts_test_and_ruff_errors(monkeypatch):
+@pytest.mark.parametrize("failed", [True, False])
+def test_github_failed_checks_show_names_without_error_text(tool_agent, monkeypatch, failed):
     from agent.tools import github
 
-    log = (
-        b"2026-11-14T17:00:00.1Z AssertionError: 422 != 400\n"
-        b"2026-11-14T17:00:00.2Z app.py:1:8: F401 logging imported but unused\n"
-        b"2026-11-14T17:00:00.3Z unrelated cleanup\n"
+    agent = tool_agent
+    agent.github_reader = lambda request, budget: github.read_github_for_demo_user(
+        agent.user_id, agent.user_id, request, budget
     )
-    response = Mock()
-    response.__enter__ = Mock(return_value=response)
-    response.__exit__ = Mock(return_value=False)
-    response.read.return_value = log
-    monkeypatch.setattr(github, "urlopen", Mock(return_value=response))
-    check = {"html_url": "https://github.com/example/notes/actions/runs/10/job/123"}
+    monkeypatch.setenv("GITHUB_DEMO_REPOSITORY", "example/notes")
+    monkeypatch.setenv("GITHUB_DEMO_AUTHOR", "intern")
+    sha = "c" * 40
+    read = Mock(side_effect=[
+        {"head": {"sha": sha}},
+        {"check_runs": [
+            {"id": 1, "name": "Tests", "status": "completed",
+             "conclusion": "failure" if failed else "success",
+             "output": {"summary": "AssertionError: 422 != 400"}},
+            {"id": 2, "name": "Ruff", "status": "completed", "conclusion": "success"},
+        ]},
+    ])
+    monkeypatch.setattr(github, "_read", read)
+    download = Mock(side_effect=AssertionError("Unexpected network request"))
+    monkeypatch.setattr(github, "urlopen", download)
 
-    errors = github._job_errors("/repos/example/notes", check, Deadline.after(10))
+    answer = agent.answer("Что конкретно упало в PR #7?", [])
 
-    assert len(errors) == 2
-    assert "422" in errors[0]
-    assert "F401" in errors[1]
+    expected = "Tests — упала" if failed else "нет упавших проверок"
+    assert expected in answer.content
+    assert "AssertionError" not in answer.content
+    assert "Ruff" not in answer.content
+    assert [call.args[0] for call in read.call_args_list] == [
+        "/repos/example/notes/pulls/7", f"/repos/example/notes/commits/{sha}/check-runs"
+    ]
+    download.assert_not_called()

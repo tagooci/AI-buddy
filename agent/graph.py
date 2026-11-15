@@ -63,7 +63,7 @@ PR_ATTENTION = re.compile(
     r"\s*какие\s+(?:мои|у\s+меня)\s+(?:PR|пул[- ]?реквесты)\s+требуют\s+внимания[?!.\s]*",
     re.I,
 )
-PR_FAILURE_DETAILS = re.compile(
+PR_FAILED_CHECKS = re.compile(
     r"\s*(?:что\s+(?:конкретно\s+)?упало|почему\s+упал(?:о|и)?(?:\s+CI)?)"
     r"\s+в\s+PR\s*[#№]?\s*[1-9][0-9]{0,9}[?!.\s]*",
     re.I,
@@ -200,11 +200,11 @@ def build_graph(agent, checkpointer, deadline: Deadline):
         )
         question = state["question"]
         explicit_github = explicit_pr_request(question)
-        if PR_ATTENTION.fullmatch(question) or PR_FAILURE_DETAILS.fullmatch(question):
+        if PR_ATTENTION.fullmatch(question) or PR_FAILED_CHECKS.fullmatch(question):
             github = (
                 GitHubRequest(action="attention")
                 if PR_ATTENTION.fullmatch(question)
-                else GitHubRequest(failure_details=True)
+                else GitHubRequest(failed_checks_only=True)
             )
             prepared = PreparedQuery(intent="github", query=question, github=github)
             return {"prepared": prepared.model_dump()}

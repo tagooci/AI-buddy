@@ -36,7 +36,7 @@ previous_tools — уже прочитанные источники. Если е
 выбери action=latest, number=null. Для конкретного PR передай github.number.
 Для вопроса о результатах CI, Actions, тестов или линтеров в PR установи github.checks=true.
 Для списка моих PR, требующих внимания, выбери github.action=attention, number=null.
-Для деталей падения CI выбери github.failure_details=true.
+Для списка упавших проверок CI выбери github.failed_checks_only=true.
 Если репозиторий не назван, оставь repository пустым: сервер использует подключённый.
 Для read_jira выбери action и аргументы из схемы. Пользователя задаёт сервер.
 Идентификаторы бери только из task/истории/runtime. Если ID доски неизвестен,
