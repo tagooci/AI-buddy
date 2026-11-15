@@ -2,41 +2,38 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { expect, test, vi } from 'vitest';
 import { SnakeGame } from '../src/components/SnakeGame';
 import { initialSnake, snakeReducer } from '../src/snake';
-import { button } from './fixtures';
 
-test('игра ставится на паузу и сообщает о готовом ответе', () => {
+test('встроенная игра ставится на паузу и сообщает о готовом ответе', () => {
   vi.useFakeTimers();
-  const dialog = HTMLDialogElement.prototype;
-  const showModal = dialog.showModal;
-  const close = dialog.close;
-  dialog.showModal = function () { this.setAttribute('open', ''); };
-  dialog.close = function () { this.removeAttribute('open'); };
+  vi.spyOn(Math, 'random').mockReturnValue(0);
   const onClose = vi.fn();
   const view = render(<SnakeGame onClose={onClose} />);
-  try {
-    const game = screen.getByRole('dialog', { name: 'Змейка' });
-    expect(screen.getByText('Ждём ответ на ваш запрос…')).toBeTruthy();
-    fireEvent.keyDown(game, { key: 'ArrowRight' });
-    act(() => vi.advanceTimersByTime(750));
-    expect(screen.getByText('Счёт · 1')).toBeTruthy();
-    fireEvent.click(button('Пауза'));
-    act(() => vi.advanceTimersByTime(2_000));
-    expect(screen.getByText('Счёт · 1')).toBeTruthy();
-    fireEvent.click(button('Продолжить'));
-    act(() => vi.advanceTimersByTime(2_000));
-    expect(screen.getByText('Игра окончена')).toBeTruthy();
-    fireEvent.click(button('Играть снова'));
-    expect(screen.getByText('Счёт · 0')).toBeTruthy();
+  const game = screen.getByRole('application', { name: /Змейка/ });
+  const score = () => screen.getByLabelText('Счёт').textContent;
+  expect(document.activeElement).toBe(game);
+  expect(screen.getByRole('status').textContent).toBe('Стрелки или свайп');
 
-    view.rerender(<SnakeGame requestStatus="completed" onClose={onClose} />);
-    expect(screen.getByText('Ответ готов.')).toBeTruthy();
-    fireEvent.click(button('К чату'));
-    expect(onClose).toHaveBeenCalledOnce();
-  } finally {
-    view.unmount();
-    dialog.showModal = showModal;
-    dialog.close = close;
-  }
+  fireEvent.keyDown(game, { key: 'ArrowRight' });
+  act(() => vi.advanceTimersByTime(750));
+  expect(score()).toBe('1');
+
+  fireEvent.blur(game);
+  expect(screen.getByRole('status').textContent).toBe('Стрелки или свайп');
+  act(() => vi.advanceTimersByTime(2_000));
+  expect(score()).toBe('1');
+
+  fireEvent.keyDown(game, { key: 'ArrowRight' });
+  act(() => vi.advanceTimersByTime(2_000));
+  expect(screen.getByText('Ещё раз? Коснись поля')).toBeTruthy();
+  fireEvent.keyDown(game, { key: 'ArrowRight' });
+  expect(score()).toBe('0');
+
+  view.rerender(<SnakeGame requestStatus="completed" onClose={onClose} />);
+  expect(screen.getByText('Ответ готов.')).toBeTruthy();
+  act(() => vi.advanceTimersByTime(2_000));
+  expect(score()).toBe('0');
+  fireEvent.keyDown(game, { key: 'Enter' });
+  expect(onClose).toHaveBeenCalledOnce();
 });
 
 test('отклоняет разворот и применяет два поворота на разных тиках', () => {
