@@ -33,6 +33,13 @@ TOOL_CATALOG = [
         "только в доступных командах. Не описывает общие регламенты компании.",
     },
     {
+        "name": "read_github",
+        "description": "Статус и отзывы по pull request на GitHub. Читает список PR, последний PR "
+        "текущего стажёра или PR по номеру из подключённого репозитория. "
+        "Читает статус CI и названия упавших проверок последнего коммита PR. Показывает открытые PR "
+        "текущего стажёра с упавшими проверками или запросом правок.",
+    },
+    {
         "name": "read_jira",
         "description": "Актуальные задачи, исполнители, статусы, описания, комментарии и доски Jira. "
         "Только чтение. Пользователя и доступ задаёт сервер. Не даёт инструкций по процессам.",
@@ -55,6 +62,7 @@ TOOL_INTENTS = {
     "manage_leave": "leave",
     "get_my_team": "team",
     "read_jira": "jira",
+    "read_github": "github",
     "search_documents": "documents",
     "read_conversation": "conversation",
 }
@@ -107,6 +115,7 @@ def select_tool(question, history, llm, deadline, *, task=None, feedback=None, a
         query=(result.search_query.strip() or (task or {}).get("question", question))[:2000],
         intent=TOOL_INTENTS[result.tool],
         jira=result.jira,
+        github=result.github,
         needs_clarification=result.needs_clarification,
         clarification=result.clarification,
     )

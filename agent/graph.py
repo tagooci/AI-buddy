@@ -1,6 +1,7 @@
 """Checkpointable RAG. State contains only JSON-compatible values."""
 
 import logging
+import re
 from dataclasses import asdict
 from time import monotonic
 from typing import Any, TypedDict
@@ -24,9 +25,11 @@ from agent.schemas import (
     Deadline,
     EvidenceReview,
     GenerationResult,
+    GitHubRequest,
     HistoryMessage,
     JiraRequest,
     LeaveRequest,
+    PreparedQuery,
     SearchCandidate,
 )
 from agent.search.context import build_context
@@ -43,6 +46,110 @@ from agent.tool_results import (
 from contracts.agent import TaskResult
 
 logger = logging.getLogger(__name__)
+
+PR_NUMBER = re.compile(
+    r"\b(?:PR|пул[- ]?реквест\w*)\s*((?:[#№]\s*)?[1-9][0-9]{0,9}\b"
+    r"(?:\s*(?:,|и)\s*(?:[#№]\s*)?[1-9][0-9]{0,9}\b)*)",
+    re.I,
+)
+PR_NUMBER_LIST = re.compile(
+    r"\s*(?:скажи[, ]+)?(?:что\s+(?:там\s+)?с|покажи|статус)\s+"
+    r"(?:PR\s*[#№]?\s*[0-9]+)(?:\s*(?:,|и)\s*(?:PR\s*)?[#№]?\s*[0-9]+)+[?!.\s]*",
+    re.I,
+)
+PR_CHECKS = re.compile(
+    r"\b(?:CI|GitHub Actions|Ruff|провер[а-яё]*|тест[а-яё]*|линтер[а-яё]*)\b", re.I
+)
+PR_CI_QUESTION = re.compile(
+    r"\s*(?:что\s+с|как\s+там|покажи|статус)\s+(?:CI|проверками|проверки)"
+    r"\s+(?:в|для)\s+PR\s*[#№]?\s*[1-9][0-9]{0,9}[?!.\s]*",
+    re.I,
+)
+PR_ATTENTION = re.compile(
+    r"\s*какие\s+(?:мои|у\s+меня)\s+(?:PR|пул[- ]?реквесты)\s+требуют\s+внимания[?!.\s]*",
+    re.I,
+)
+PR_FAILED_CHECKS = re.compile(
+    r"\s*(?:что\s+(?:конкретно\s+)?упало|почему\s+упал(?:о|и)?(?:\s+CI)?)"
+    r"\s+в\s+PR\s*[#№]?\s*[1-9][0-9]{0,9}[?!.\s]*",
+    re.I,
+)
+PR_REVIEW_QUESTION = re.compile(
+    r"\s*(?:а\s+)?кто\s+(?:одобрил|апрувнул|отклонил|запросил\s+правки)\s+"
+    r"(?:в\s+)?(?:PR|пул[- ]?реквест)\s*[#№]?\s*[1-9][0-9]{0,9}[?!.\s]*",
+    re.I,
+)
+PR_ORDINAL = re.compile(
+    r"\s*(?:а\s+)?(?:кто(?:\s+и\s+когда)?\s+закрыл|что\s+(?:там\s+)?с)\s+"
+    r"(перв|втор|трет)[а-яё]+(?:\s+(?:PR|пул[- ]?реквест\w*))?"
+    r"(\s+(?:в\s+списке|из\s+списка))?[?!.\s]*",
+    re.I,
+)
+LATEST_PR = re.compile(r"\b(?:последн\w*|новейш\w*)\s+(?:мой\s+)?(?:PR|пул[- ]?реквест\w*)\b", re.I)
+
+LIST_MY_PRS = re.compile(r"\bкакие\s+(?:у\s+меня\s+)?(?:есть\s+)?(?:PR|пул[- ]?реквесты)\b", re.I)
+
+
+def explicit_pr_request(question):
+    return PR_NUMBER.search(question) or LATEST_PR.search(question) or LIST_MY_PRS.search(question)
+
+
+def pr_numbers(question):
+    return list(
+        dict.fromkeys(
+            int(number)
+            for match in PR_NUMBER.finditer(question)
+            for number in re.findall(r"[0-9]+", match[1])
+        )
+    )
+
+
+def read_multiple_prs(reader, request, numbers, deadline):
+    results = []
+    sources = []
+    for number in numbers:
+        label = f"PR #{number}"
+        try:
+            answer = reader(
+                request.model_copy(update={"action": "latest", "number": number}), deadline
+            )
+        except AgentError as error:
+            results.append(
+                TaskResult(
+                    question=label,
+                    content=f"**{label}** — {error.message}",
+                    state="unavailable",
+                    error_code=error.code,
+                    retryable=error.retryable,
+                )
+            )
+            continue
+        sources.extend(source for source in answer.sources if source not in sources)
+        results.append(
+            TaskResult(
+                question=label,
+                content=answer.content,
+                state={
+                    "answered": "complete",
+                    "needs_clarification": "needs_input",
+                    "insufficient_context": "insufficient",
+                }[answer.status],
+            )
+        )
+    states = {result.state for result in results}
+    return AgentAnswer(
+        content="\n\n".join(result.content for result in results),
+        status=(
+            "answered"
+            if "complete" in states
+            else "needs_clarification"
+            if "needs_input" in states
+            else "insufficient_context"
+        ),
+        task_results=results,
+        sources=sources,
+        basis="tools",
+    ).model_dump()
 
 
 class RAGState(TypedDict, total=False):
@@ -92,8 +199,6 @@ def build_graph(agent, checkpointer, deadline: Deadline):
     def understand_request(state, deadline=deadline):
         action = agent.trusted_leave_action
         if action is not None:
-            from agent.schemas import PreparedQuery
-
             prepared = PreparedQuery(
                 query=state["question"][:2000],
                 intent="leave",
@@ -106,9 +211,43 @@ def build_graph(agent, checkpointer, deadline: Deadline):
             if agent.leave_store and agent.user_id
             else None
         )
+        question = state["question"]
+        explicit_github = explicit_pr_request(question)
+        if PR_ATTENTION.fullmatch(question) or PR_FAILED_CHECKS.fullmatch(question):
+            github = (
+                GitHubRequest(action="attention")
+                if PR_ATTENTION.fullmatch(question)
+                else GitHubRequest(failed_checks_only=True)
+            )
+            prepared = PreparedQuery(intent="github", query=question, github=github)
+            return {"prepared": prepared.model_dump()}
+        if any(
+            pattern.fullmatch(question)
+            for pattern in (PR_NUMBER_LIST, PR_CI_QUESTION, PR_REVIEW_QUESTION)
+        ):
+            prepared = PreparedQuery(intent="github", query=question)
+            return {"prepared": prepared.model_dump()}
+        ordinal = PR_ORDINAL.fullmatch(question)
+        previous = getattr(agent, "dialogue_context", {}).get("github_pr_list")
+        if ordinal and previous:
+            number = {"перв": 1, "втор": 2, "трет": 3}[ordinal[1].casefold()]
+            if ordinal[2] and number <= len(previous):
+                number = previous[number - 1]
+            elif ordinal[2]:
+                number = None
+            if number in previous:
+                prepared = PreparedQuery(
+                    intent="github", query=question, github=GitHubRequest(number=number)
+                )
+                return {"prepared": prepared.model_dump()}
+            return {
+                "answer": stop_answer(
+                    state, "Уточните номер PR, например PR #3.", "needs_clarification"
+                )
+            }
         task = understand(
-            state["question"],
-            history,
+            question,
+            [] if explicit_github else history,
             agent.llm,
             cfg,
             deadline,
@@ -131,6 +270,8 @@ def build_graph(agent, checkpointer, deadline: Deadline):
         # Preserve the user's wording when the model cannot resolve it without a read.
         if task.needs_clarification and not task.tasks:
             update["task"] = {"question": state["question"], "required_facts": task.required_facts}
+        if not task.tasks and explicit_github:
+            update["task"]["question"] = question
         return update
 
     def current_question(state):
@@ -138,7 +279,7 @@ def build_graph(agent, checkpointer, deadline: Deadline):
 
     def stop_answer(state, content, status="insufficient_context"):
         intent = state.get("prepared", {}).get("intent", "documents")
-        basis = "tools" if intent in {"team", "jira", "leave", "onboarding", "synthesis"} else intent
+        basis = "tools" if intent in {"team", "jira", "github", "leave", "onboarding", "synthesis"} else intent
         return AgentAnswer(content=content, status=status, sources=[], basis=basis).model_dump()
 
     def prepare_query(state, deadline=deadline):
@@ -168,9 +309,10 @@ def build_graph(agent, checkpointer, deadline: Deadline):
             }
         history = select_history([HistoryMessage(**h) for h in state["history"]], cfg)
         attempted = state.get("attempted_tools", [])
+        question = current_question(state)
         prepared = prepare(
-            current_question(state),
-            history,
+            question,
+            [] if explicit_pr_request(question) else history,
             agent.llm,
             cfg,
             deadline,
@@ -378,6 +520,53 @@ def build_graph(agent, checkpointer, deadline: Deadline):
             return {"tool_records": records}
         return tool_read_result(state, records)
 
+    def github_result(answer):
+        records = [
+            {"id": f"G{i + 1}", "kind": "github", "data": {"content": source.quote},
+             "source": source.model_dump()}
+            for i, source in enumerate(answer.sources)
+        ]
+        if not records and answer.status == "answered":
+            records = [{"id": "G1", "kind": "github", "data": {"content": answer.content}}]
+        return {"answer": answer.model_dump(), "tool_records": records}
+
+    def github_read(state, deadline=deadline):
+        reader = getattr(agent, "github_reader", None)
+        if reader is None:
+            raise AgentError("GITHUB_CONFIGURATION_ERROR", "GitHub не настроен для этого профиля.")
+        request = GitHubRequest(**state["prepared"].get("github", {}))
+        question = current_question(state)
+        numbers = pr_numbers(question)
+        if numbers:
+            if PR_CHECKS.search(question):
+                request = request.model_copy(update={"checks": True})
+            if len(numbers) > 6 or any(number > 2_147_483_647 for number in numbers):
+                return {
+                    "answer": stop_answer(
+                        state, "Укажите до шести корректных номеров PR.", "needs_clarification"
+                    )
+                }
+            if len(numbers) > 1:
+                answer = AgentAnswer(**read_multiple_prs(reader, request, numbers, deadline))
+                return github_result(answer)
+            request = request.model_copy(update={"action": "latest", "number": numbers[0]})
+        elif LATEST_PR.search(question):
+            request = request.model_copy(update={"action": "latest", "number": None})
+        elif request.action != "attention" and LIST_MY_PRS.search(question):
+            request = request.model_copy(update={"action": "list", "number": None})
+        answer = reader(request, deadline)
+        update = github_result(answer)
+        if request.action == "list" and answer.status == "answered":
+            items = [
+                int(source.url.rsplit("/", 1)[1])
+                for source in answer.sources
+                if re.fullmatch(r"https://github\.com/[^/]+/[^/]+/pull/[0-9]+", source.url)
+            ]
+            update["tool_records"].append(
+                {"id": "G_list", "kind": "github_pr_list", "data": {"numbers": items}}
+            )
+        return update
+
     def tool_generate(state, deadline=deadline):
         result = agent.llm.structured(
             SYNTHESIS_PROMPT if state["prepared"]["intent"] == "synthesis" else TOOL_ANSWER_PROMPT,
@@ -461,7 +650,7 @@ def build_graph(agent, checkpointer, deadline: Deadline):
         tasks = state.get("tasks", [])
         item = dict(state["answer"])
         error = state.get("task_error", {})
-        item["task_results"] = [
+        item["task_results"] = item.get("task_results") or [
             TaskResult(
                 question=current_question(state),
                 content=item["content"],
@@ -551,6 +740,7 @@ def build_graph(agent, checkpointer, deadline: Deadline):
         ("team_read", team_read),
         ("onboarding_read", onboarding_read),
         ("jira_read", jira_read),
+        ("github_read", github_read),
         ("tool_generate", tool_generate),
         ("tool_validate", tool_validate),
         ("conversation_generate", conversation_generate),
@@ -567,7 +757,7 @@ def build_graph(agent, checkpointer, deadline: Deadline):
             try:
                 if node_name in {
                     "understand_request", "prepare", "rewrite_query", "review_evidence",
-                    "team_read", "onboarding_read", "jira_read", "tool_generate",
+                    "team_read", "onboarding_read", "jira_read", "github_read", "tool_generate",
                     "conversation_generate", "retrieve", "rerank", "context", "generate",
                 }:
                     # Read nodes may outlive their wait, but hold their bounded slot.
@@ -577,6 +767,7 @@ def build_graph(agent, checkpointer, deadline: Deadline):
                         "team_read": cfg.tool_timeout,
                         "onboarding_read": cfg.tool_timeout,
                         "jira_read": cfg.tool_timeout,
+                        "github_read": cfg.tool_timeout,
                         "context": cfg.tool_timeout,
                     }.get(node_name)
                     budget = Deadline.after(deadline.remaining(maximum))
@@ -609,9 +800,13 @@ def build_graph(agent, checkpointer, deadline: Deadline):
         lambda s: (
             "finish_task"
             if s.get("answer")
-            else ("leave_execute" if s.get("trusted_leave") else "prepare")
+            else "leave_execute"
+            if s.get("trusted_leave")
+            else "github_read"
+            if s.get("prepared", {}).get("intent") == "github"
+            else "prepare"
         ),
-        {"finish_task": "finish_task", "prepare": "prepare", "leave_execute": "leave_execute"},
+        {name: name for name in ("finish_task", "prepare", "leave_execute", "github_read")},
     )
 
     def route(state):
@@ -623,6 +818,7 @@ def build_graph(agent, checkpointer, deadline: Deadline):
             "onboarding": "onboarding_read",
             "synthesis": "tool_generate",
             "jira": "jira_read",
+            "github": "github_read",
             "leave": "leave_prepare",
         }.get(state["prepared"].get("intent"), "rewrite_query")
 
@@ -638,6 +834,7 @@ def build_graph(agent, checkpointer, deadline: Deadline):
                 "onboarding_read",
                 "tool_generate",
                 "jira_read",
+                "github_read",
                 "leave_prepare",
                 "rewrite_query",
             )
@@ -673,6 +870,7 @@ def build_graph(agent, checkpointer, deadline: Deadline):
         lambda s: "finish_task" if s.get("answer") else "review_evidence",
         {"finish_task": "finish_task", "review_evidence": "review_evidence"},
     )
+    builder.add_edge("github_read", "finish_task")
     builder.add_conditional_edges(
         "review_evidence",
         after_review,

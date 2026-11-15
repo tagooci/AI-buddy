@@ -134,13 +134,22 @@ class LeaveRequest(StrictModel):
     limit: int = Field(default=20, ge=1, le=50)
 
 
+class GitHubRequest(StrictModel):
+    checks: bool = False
+    failed_checks_only: bool = False
+    action: Literal["latest", "list", "attention"] = "latest"
+    repository: str = Field(default="", max_length=255)
+    number: int | None = Field(default=None, ge=1, le=2_147_483_647)
+
+
 ToolName = Literal[
     "get_my_team", "read_jira", "search_documents", "read_conversation",
-    "manage_leave", "read_onboarding",
+    "manage_leave", "read_onboarding", "read_github",
 ]
 
 
 class PlannedRead(StrictModel):
+    github: GitHubRequest | None = None
     tool: ToolName | None = None
     jira: JiraRequest | None = None
     search_query: str = Field(default="", max_length=2000)
@@ -175,6 +184,7 @@ class UnderstoodRequest(PlannedRead):
 
 
 class ToolSelection(StrictModel):
+    github: GitHubRequest = Field(default_factory=GitHubRequest)
     search_query: str = Field(default="", max_length=2000)
     tool: ToolName
     jira: JiraRequest = Field(default_factory=JiraRequest)
@@ -193,8 +203,9 @@ class SearchQuery(StrictModel):
 
 
 class PreparedQuery(StrictModel):
+    github: GitHubRequest = Field(default_factory=GitHubRequest)
     leave: LeaveRequest = Field(default_factory=LeaveRequest)
-    intent: Literal["documents", "conversation", "team", "jira", "leave", "onboarding", "synthesis"] = "documents"
+    intent: Literal["documents", "conversation", "team", "jira", "leave", "onboarding", "synthesis", "github"] = "documents"
     jira: JiraRequest = Field(default_factory=JiraRequest)
     query: str = Field(min_length=1, max_length=2000)
     needs_clarification: bool = False

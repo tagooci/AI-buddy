@@ -13,7 +13,7 @@ from agent.leave_presentation import display_date
 from agent.leave_store import leave_operations
 from app.errors import ApiError
 from app.extensions import db
-from app.models import Message
+from app.models import Message, MessageRequest
 from app.recovery import recover_expired_requests
 
 
@@ -113,6 +113,15 @@ def serialize_message(message: Message) -> dict[str, Any]:
         ],
         "created_at": message.created_at.astimezone(UTC).isoformat().replace("+00:00", "Z"),
     }
+    if message.role == "user" and message.status == "failed":
+        error_code = db.session.scalar(
+            select(MessageRequest.error_code)
+            .where(MessageRequest.user_message_id == message.id)
+            .order_by(MessageRequest.created_at.desc())
+            .limit(1)
+        )
+        if error_code in {"GITHUB_RATE_LIMIT", "GITHUB_NOT_FOUND"}:
+            result["error_code"] = error_code
     if message.answer_details:
         result["task_results"] = message.answer_details.get("tasks", [])
         result["partial"] = any(t["state"] != "complete" for t in result["task_results"])

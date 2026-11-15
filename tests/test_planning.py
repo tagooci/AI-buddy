@@ -29,3 +29,13 @@ def test_ambiguous_jira_reference_still_requires_resolution():
     task["runtime"]["dependency_records"].pop()
     assert planned_selection(task, []).jira.issue_key == "ABC-1"
     assert planned_selection(task, ["read_jira"]) is None
+
+
+def test_planned_github_read_preserves_ci_and_repository_arguments():
+    selection = planned_selection({
+        "tool": "read_github", "question": "Проверки",
+        "github": {"number": 7, "checks": True, "repository": "example/repo"},
+    }, [])
+    assert selection.github.number == 7
+    assert selection.github.checks is True
+    assert selection.github.repository == "example/repo"

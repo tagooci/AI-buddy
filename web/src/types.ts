@@ -23,6 +23,7 @@ interface MessageBase {
   sources: Source[];
   created_at: string;
   partial?: boolean;
+  error_code?: string;
   task_results?: { question: string; state: "complete" | "needs_input" | "unavailable" | "insufficient"; content: string; error_code: string | null; retryable: boolean }[];
   confirmation?: { state: LeaveState; summary?: string };
   drafts?: LeaveDraft[];

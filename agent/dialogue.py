@@ -6,6 +6,7 @@ from sqlalchemy import DateTime, bindparam, text
 def load_entities(connect, user_id, before, *, reset_at=None):
     entities = []
     references = []
+    github_pr_list = None
     with connect() as conn:
         rows = conn.execute(
             text("""
@@ -43,6 +44,8 @@ def load_entities(connect, user_id, before, *, reset_at=None):
                 continue
             for record in serde.loads_typed((blob.type, bytes(blob.blob))):
                 data = record.get("data", {})
+                if record.get("kind") == "github_pr_list" and github_pr_list is None:
+                    github_pr_list = data.get("numbers", [])
                 candidates = [data, *data.get("items", [])]
                 for team in data.get("teams", []):
                     candidates.extend(team.get("members", []))
@@ -61,4 +64,7 @@ def load_entities(connect, user_id, before, *, reset_at=None):
                         entity = {k: item[k] for k in ("id", "name", "project_key") if k in item}
                         if entity not in entities:
                             entities.append(entity)
-    return {"boards": entities[:20], "entities": references[:50]}
+    result = {"boards": entities[:20], "entities": references[:50]}
+    if github_pr_list is not None:
+        result["github_pr_list"] = github_pr_list
+    return result

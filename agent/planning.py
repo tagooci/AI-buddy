@@ -7,7 +7,9 @@ def planned_selection(task, attempted):
     if not task or not task.get("tool") or attempted:
         return None
     tool = task["tool"]
-    if tool == "read_jira" and task.get("jira") is None:
+    if (tool == "read_jira" and task.get("jira") is None) or (
+        tool == "read_github" and task.get("github") is None
+    ):
         return None
     request = JiraRequest(**(task.get("jira") or {}))
     query = task.get("search_query", "").strip()
@@ -33,4 +35,4 @@ def planned_selection(task, attempted):
             if len(keys) != 1:
                 return None
             request = request.model_copy(update={"issue_key": keys.pop()})
-    return ToolSelection(tool=tool, jira=request, search_query=query)
+    return ToolSelection(tool=tool, jira=request, github=task.get("github") or {}, search_query=query)
