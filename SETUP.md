@@ -86,6 +86,26 @@ JIRA_LEAVE_START_FIELD=
 JIRA_LEAVE_END_FIELD=
 JIRA_LEAVE_MANAGER_FIELD=
 ```
+пример:
+
+```dotenv
+
+JIRA_BASE_URL='https://vladimiroleynyk.atlassian.net'
+JIRA_EMAIL='vladimiroleynyk@gmail.com'
+JIRA_CLOUD_ID='19da505f-07ee-42e5-83d4-d582ffaa4cac'
+JIRA_BOARD_ID=1
+JIRA_API_TOKEN='ATATT3xFfGF0fHFFJgdPAYs_GTheVvX1pE3c3HgxxCGCHzDx0LBDbIUzsz2Z_4Josc0ewb68EQALJtuYhTB42al7WBLrIJLoLA6BAmu60VWDXbjPUGzKrqCMn6fegXb4hhfKZIp1gmkpj4yH2EywELA27Ct7-vBrM3OBZGhIUS9bosoUJypASNc=BDDA1AA0'
+JIRA_ACCOUNT_ID=''
+JIRA_REQUEST_TIMEOUT=20
+
+JIRA_LEAVE_SERVICE_DESK_ID=1
+JIRA_LEAVE_REQUEST_TYPE_ID=4
+JIRA_LEAVE_MANAGER_ACCOUNT_ID=qm:f6b3670e-0644-4a5d-97fc-225a966fd73b:7cfdb389-3d63-4dc0-8ffd-d3ace77b4b98
+JIRA_LEAVE_KIND_FIELD=customfield_10054
+JIRA_LEAVE_START_FIELD=customfield_10055
+JIRA_LEAVE_END_FIELD=customfield_10056
+JIRA_LEAVE_MANAGER_FIELD=customfield_10057
+```
 
 - `JIRA_BASE_URL` — адрес тестового сайта Jira. Для токена со scopes укажите `JIRA_CLOUD_ID` этого сайта. Приложение будет отправлять запросы через шлюз Atlassian.
 - `JIRA_BOARD_ID` и `JIRA_ACCOUNT_ID` необязательны. Пустой ID доски позволяет искать по доступным задачам сайта. Пустой ID аккаунта означает, что «мои задачи» относятся к владельцу токена.
