@@ -13,3 +13,11 @@
 **/dist
 **/*.tsbuildinfo
 .DS_Store
+
+.presentation-build/
+output/
+tmp/
+.playwright-mcp/
+docs/
+tests/
+scripts/

@@ -42,3 +42,7 @@ Thumbs.db
 *.swo
 
 /.playwright-mcp/
+
+# Presentation artifacts
+/.presentation-build/
+/output/

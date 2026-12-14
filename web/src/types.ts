@@ -1,4 +1,4 @@
-/** Public display contracts from prortotype1.md. Internal source fields stay on the server. */
+/** Public display contracts from contracts/openapi.yaml. Internal source fields stay on the server. */
 export interface Source {
   title: string;
   section: string;
