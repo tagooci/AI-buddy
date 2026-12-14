@@ -10,7 +10,7 @@
 test -f .env || cp .env.example .env
 ```
 
-Отредактируйте значения в существующих блоках. Эта локальная копия инструкции содержит токены. Перед коммитом или передачей файла очистите значения `GITHUB_DEMO_TOKEN` и `JIRA_API_TOKEN`. Учётные данные для проверки передавайте отдельно через согласованный закрытый канал.
+Заполняйте адреса, идентификаторы и токены только в локальном `.env`. Оставьте поля Jira пустыми, если не используете интеграцию. Для чтения публичных PR токен GitHub необязателен.
 
 ### PostgreSQL и демопрофиль
 
@@ -60,7 +60,7 @@ AGENT_HISTORY_MAX_CHARS=1000
 GITHUB_DEMO_REPOSITORY=Sqizeeeeee/AI-buddy-test-repo-service1
 GITHUB_DEMO_AUTHOR=Sqizeeeeee
 GITHUB_DEMO_SERVICE="сервис заметок"
-GITHUB_DEMO_TOKEN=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
+GITHUB_DEMO_TOKEN=
 ```
 
 [Сценарии GitHub](docs/github-integration.md)
@@ -70,9 +70,9 @@ GITHUB_DEMO_TOKEN=github_pat_11BMVWN2Y0bgqfcf9RNVBJ_gcxhw22vpv5C8DqBAE9YfFdsHdUo
 Этот блок заполняется для просмотра задач Jira и оформления тестовой заявки. Используйте отдельную тестовую учётную запись, которой доступны только демонстрационные данные и операции.
 
 ```dotenv
-JIRA_BASE_URL=https://your-demo-site.atlassian.net
-JIRA_EMAIL=demo-account@example.com
-JIRA_API_TOKEN=ATATT3xFfGF0fHFFJgdPAYs_GTheVvX1pE3c3HgxxCGCHzDx0LBDbIUzsz2Z_4Josc0ewb68EQALJtuYhTB42al7WBLrIJLoLA6BAmu60VWDXbjPUGzKrqCMn6fegXb4hhfKZIp1gmkpj4yH2EywELA27Ct7-vBrM3OBZGhIUS9bosoUJypASNc=BDDA1AA0
+JIRA_BASE_URL=
+JIRA_EMAIL=
+JIRA_API_TOKEN=
 JIRA_CLOUD_ID=
 JIRA_BOARD_ID=
 JIRA_ACCOUNT_ID=
@@ -86,27 +86,6 @@ JIRA_LEAVE_START_FIELD=
 JIRA_LEAVE_END_FIELD=
 JIRA_LEAVE_MANAGER_FIELD=
 ```
-пример:
-
-```dotenv
-
-JIRA_BASE_URL='https://vladimiroleynyk.atlassian.net'
-JIRA_EMAIL='vladimiroleynyk@gmail.com'
-JIRA_CLOUD_ID='19da505f-07ee-42e5-83d4-d582ffaa4cac'
-JIRA_BOARD_ID=1
-JIRA_API_TOKEN='ATATT3xFfGF0fHFFJgdPAYs_GTheVvX1pE3c3HgxxCGCHzDx0LBDbIUzsz2Z_4Josc0ewb68EQALJtuYhTB42al7WBLrIJLoLA6BAmu60VWDXbjPUGzKrqCMn6fegXb4hhfKZIp1gmkpj4yH2EywELA27Ct7-vBrM3OBZGhIUS9bosoUJypASNc=BDDA1AA0'
-JIRA_ACCOUNT_ID=''
-JIRA_REQUEST_TIMEOUT=20
-
-JIRA_LEAVE_SERVICE_DESK_ID=1
-JIRA_LEAVE_REQUEST_TYPE_ID=4
-JIRA_LEAVE_MANAGER_ACCOUNT_ID=qm:f6b3670e-0644-4a5d-97fc-225a966fd73b:7cfdb389-3d63-4dc0-8ffd-d3ace77b4b98
-JIRA_LEAVE_KIND_FIELD=customfield_10054
-JIRA_LEAVE_START_FIELD=customfield_10055
-JIRA_LEAVE_END_FIELD=customfield_10056
-JIRA_LEAVE_MANAGER_FIELD=customfield_10057
-```
-
 - `JIRA_BASE_URL` — адрес тестового сайта Jira. Для токена со scopes укажите `JIRA_CLOUD_ID` этого сайта. Приложение будет отправлять запросы через шлюз Atlassian.
 - `JIRA_BOARD_ID` и `JIRA_ACCOUNT_ID` необязательны. Пустой ID доски позволяет искать по доступным задачам сайта. Пустой ID аккаунта означает, что «мои задачи» относятся к владельцу токена.
 - Для заявок укажите числовые ID портала и типа заявки, ID тестового согласующего и четыре ID полей вида `customfield_12345` из формы. Учётная запись должна иметь права читать нужные задачи и форму JSM и создавать заявки в тестовом портале.
